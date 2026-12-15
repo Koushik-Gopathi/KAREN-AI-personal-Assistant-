@@ -25,18 +25,30 @@ Something Karen has been asked to keep an eye on: a reminder, a request to run a
 _Avoid_: alert, trigger, scheduled job
 
 **Offer**:
-Work Karen noticed and proposes to do without being asked. Nothing happens until the user says yes.
+Work Karen noticed and proposes to do without being asked. She keeps it until the user asks, then says it aloud. Nothing happens until the user says yes.
 _Avoid_: suggestion (the example questions shown while she's idle), nudge, notification
 
 **Briefing**:
 Karen's spoken summary of the day, which also carries any **Offers** that aren't urgent.
 _Avoid_: digest, daily summary
 
+**Chosen chat**:
+A WhatsApp chat or person the user has told Karen, by voice, that she may read. Messages from any other chat are never read.
+_Avoid_: allow-list, watched chat (a **Watcher** is something else), whitelist
+
 ### The user's work
 
 **Deadline**:
 A date by which the user has to do or face something, such as an exam or a submission. Karen learns it from the user, the college portal, or messages.
 _Avoid_: due date, task, event
+
+**Reminder**:
+An alert at a set time before a **Deadline**, added to the user's calendar after they say yes to an **Offer**.
+_Avoid_: alarm, alert, notification
+
+**Study plan**:
+A day-by-day plan Karen drafts for an exam **Deadline**, shown first and added to the calendar only after a yes.
+_Avoid_: schedule, timetable
 
 ### Shipping
 
