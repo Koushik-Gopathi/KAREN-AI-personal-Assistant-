@@ -62,10 +62,10 @@
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="microphone"
             android:exported="false" />
-        <!-- reads notifications aloud (user grants "Notification access") -->
+        <!-- reads notifications aloud, and keeps messages from Chosen chats (user grants "Notification access") -->
         <service
             android:label="Karen notifications"
-            android:name="notification.listener.service.NotificationListener"
+            android:name="com.koushik.anvi.messages.KarenNotificationListener"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
             android:exported="true">
             <intent-filter>
