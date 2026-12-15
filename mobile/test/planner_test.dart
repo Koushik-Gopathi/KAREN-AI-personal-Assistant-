@@ -1,4 +1,4 @@
-// Offers (spec 1, #24) and Deadlines (spec 2, #25): the Planner is pure, so every test runs on a fake clock.
+// Offers (spec 1, #24), Deadlines (spec 2, #25) and reply Offers (spec 3, #32): the Planner is pure, so every test runs on a fake clock.
 import 'package:anvi/planner.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -364,4 +364,68 @@ void main() {
     expect(sent.effects, [const SendReply('wa|rahul|42', "Yes, I'll be there by 2.")]);
     expect(planner.waiting(), isEmpty);
   });
+
+  test('a changed draft is read back first and only sent once confirmed', () {
+    final planner = Planner();
+    final offer = askRahul(planner);
+
+    final readBack = planner.answer(offer.id, 'yes', draft: "I'll be late, around 10", now: tue);
+    expect(readBack.needsConfirmation, isTrue);
+    expect(readBack.say, contains("I'll be late, around 10"));
+    expect(readBack.effects, isEmpty);
+    expect(planner.waiting().single.id, offer.id); // nothing sent yet
+
+    final sent = planner.answer(offer.id, 'yes', draft: "I'll be late, around 10", confirmed: true, now: tue);
+    expect(sent.effects, [const SendReply('wa|rahul|42', "I'll be late, around 10")]);
+    expect(planner.waiting(), isEmpty);
+  });
+
+  test('"later" keeps a reply Offer waiting as time passes; "never" stops reply Offers until undone', () {
+    final planner = Planner();
+    final offer = askRahul(planner);
+
+    expect(planner.answer(offer.id, 'later', now: tue).effects, isEmpty);
+    planner.tick(DateTime(2026, 12, 16, 9));
+    expect(planner.waiting().single.id, offer.id, reason: 'a reply has no Deadline to pass');
+
+    expect(planner.answer(offer.id, 'never', now: tue).effects, isEmpty);
+    expect(planner.waiting(), isEmpty);
+    expect(planner.neverKinds, ['reply']);
+    expect(askRahulAgain(planner), isNull);
+
+    planner.undoNever('reply');
+    expect(askRahulAgain(planner), isNotNull);
+  });
+
+  test('a reply Offer survives being saved and loaded, and can still be sent', () {
+    final planner = Planner();
+    final offer = askRahul(planner);
+
+    final loaded = Planner.fromJson(planner.toJson());
+
+    expect(loaded.toJson(), planner.toJson());
+    expect(loaded.say(loaded.waiting().single, tue), planner.say(offer, tue));
+    expect(loaded.answer(offer.id, 'yes', now: tue).effects, [const SendReply('wa|rahul|42', "Yes, I'll be there by 2.")]);
+  });
+
+  test('a Planner saved before reply Offers existed still loads', () {
+    final loaded = Planner.fromJson({
+      'next_id': 3,
+      'never': [],
+      'deadlines': [
+        {'id': 'd1', 'title': 'Hostel fee', 'kind': 'fee', 'subject': '', 'due': '2026-12-22T23:59:00.000',
+         'sources': ['you'], 'done': false},
+      ],
+      'offers': [
+        {'id': 2, 'kind': 'reminders', 'deadline': 'd1', 'times': ['2026-12-19T09:00:00.000'], 'new_due': null,
+         'source': '', 'status': 'waiting', 'closed_at': null},
+      ],
+      'calendar': [],
+    });
+
+    expect(loaded.say(loaded.waiting().single, tue), 'Hostel fee is due Tue 22 Dec, 11:59 PM. Shall I remind you Sat 19 Dec, 9:00 AM?');
+  });
 }
+
+Offer? askRahulAgain(Planner planner) =>
+    planner.addReplyOffer(who: 'Rahul', message: 'Coming?', draft: 'Yes.', replyKey: 'wa|rahul|43');

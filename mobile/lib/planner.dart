@@ -1,7 +1,7 @@
-/// Karen's Offers and Deadlines (specs 1 and 2, see GLOSSARY.md).
+/// Karen's Offers and Deadlines (specs 1 and 2) and reply Offers (spec 3), see GLOSSARY.md.
 ///
 /// Pure: no Flutter, plugins or network. The time is always passed in. Operations change the
-/// Planner and return [Effect]s (calendar events to add or delete) for the app to carry out.
+/// Planner and return [Effect]s (calendar events to add or delete, replies to send) for the app to carry out.
 library;
 
 class Deadline {
@@ -313,6 +313,7 @@ class Planner {
       _maybeStudyPlan(d, now);
     }
     _retire(waiting().where((o) {
+      if (o.deadlineId == null) return false; // a reply has no Deadline to pass
       final d = deadline(o.deadlineId);
       return d == null || d.done || d.due.isBefore(now);
     }), now);
@@ -322,9 +323,11 @@ class Planner {
     offers.removeWhere((o) => o.status != 'waiting' && now.difference(o.closedAt!).inMinutes >= 24 * 60);
   }
 
-  /// The user's answer to an Offer: yes, later or never. A yes with a change ([onlyDaysBefore]) is read
-  /// back first and only carried out when the same answer comes again with [confirmed].
-  Answer answer(int offerId, String decision, {int? onlyDaysBefore, bool confirmed = false, required DateTime now}) {
+  /// The user's answer to an Offer: yes, later or never. A yes with a change ([onlyDaysBefore] for
+  /// Reminders, a new [draft] for a reply) is read back first and only carried out when the same answer
+  /// comes again with [confirmed].
+  Answer answer(int offerId, String decision,
+      {int? onlyDaysBefore, String? draft, bool confirmed = false, required DateTime now}) {
     final offer = offers.firstWhere((o) => o.id == offerId);
     if (decision == 'later') return const Answer("Okay, I'll keep it for later.");
     if (decision == 'never') {
@@ -334,6 +337,10 @@ class Planner {
       return Answer("Okay, I won't offer ${offer.kind} again.");
     }
     if (offer.kind == 'reply') {
+      if (draft != null && draft != offer.draft) {
+        if (!confirmed) return Answer("So I'll send ${offer.who}: '$draft'. Send it?", needsConfirmation: true);
+        offer.draft = draft;
+      }
       _close(offer, 'done', now);
       return Answer("Sent to ${offer.who}: '${offer.draft}'.", effects: [SendReply(offer.replyKey, offer.draft)]);
     }
@@ -423,7 +430,8 @@ class Planner {
           for (final o in offers)
             {'id': o.id, 'kind': o.kind, 'deadline': o.deadlineId, 'times': [for (final t in o.times) t.toIso8601String()],
              'new_due': o.newDue?.toIso8601String(), 'source': o.source, 'status': o.status,
-             'closed_at': o.closedAt?.toIso8601String()},
+             'closed_at': o.closedAt?.toIso8601String(),
+             if (o.kind == 'reply') ...{'who': o.who, 'message': o.message, 'draft': o.draft, 'reply_key': o.replyKey}},
         ],
         'calendar': [
           for (final c in calendar)
@@ -443,7 +451,9 @@ class Planner {
     }
     for (final m in json['offers'] as List? ?? []) {
       p.offers.add(Offer(m['id'], m['kind'], m['deadline'],
-          times: [for (final t in m['times'] as List) DateTime.parse(t)], newDue: date(m['new_due']), source: m['source'] ?? '')
+          times: [for (final t in m['times'] as List? ?? []) DateTime.parse(t)], newDue: date(m['new_due']),
+          source: m['source'] ?? '', who: m['who'] ?? '', message: m['message'] ?? '', draft: m['draft'] ?? '',
+          replyKey: m['reply_key'] ?? '')
         ..status = m['status']
         ..closedAt = date(m['closed_at']));
     }
