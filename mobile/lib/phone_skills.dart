@@ -13,6 +13,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:torch_light/torch_light.dart';
 
 import 'planner.dart';
+import 'planner_tools.dart';
 import 'store.dart';
 
 Map<String, dynamic> _tool(String name, String description,
@@ -322,9 +323,8 @@ class PhoneSkills {
     if (!await _calendarAllowed()) return {'error': 'calendar permission is off'};
     final begin = DateTime.tryParse(start);
     if (begin == null) return {'error': 'start must be a date-time like 2026-09-20T10:00'};
-    final calendars = (await _calendar.getCalendars() ?? []).where((c) => c.isReadOnly != true).toList();
-    if (calendars.isEmpty) return {'error': 'no writable calendar on this phone'};
-    final primary = calendars.firstWhere((c) => '${c.accountName}'.contains('@'), orElse: () => calendars.first);
+    final primary = await _writableCalendar();
+    if (primary == null) return {'error': 'no writable calendar on this phone'};
     final id = await _calendar.createEvent(
       calendarId: primary.id!,
       event: CalendarEvent(
@@ -344,7 +344,7 @@ class PhoneSkills {
     return calendars.firstWhere((c) => '${c.accountName}'.contains('@'), orElse: () => calendars.first);
   }
 
-  /// A 15-minute event with an alert at its start (a Reminder or a study session). Returns a key for
+  /// A 15-minute event that rings at its start (a Reminder or a study session). Returns a key for
   /// [deleteEventByKey], or null if it couldn't be added.
   static Future<String?> addAlertEvent(String title, DateTime at) async {
     if (!await _calendarAllowed()) return null;
@@ -404,6 +404,7 @@ class PhoneSkills {
     out['remembered'] = Store.instance.memories.map((m) => m['fact']).toList().reversed.take(15).toList();
     final planner = Store.instance.planner, now = DateTime.now();
     planner.tick(now);
+    await PlannerTools.saveAndShowCount();
     out['deadlines_soon'] = [
       for (final d in planner.whatsDue(now).soon) {'title': d.title, 'due': Planner.spokenTime(d.due)}
     ];

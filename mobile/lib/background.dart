@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
+import 'planner.dart' show count;
 import 'store.dart';
 
 /// Keeps Karen's microphone alive while the app is in Recents or the screen is off,
@@ -55,7 +56,7 @@ class BackgroundListening {
   }
 
   static String _text(String name, int waiting) =>
-      'Say "$name" any time.${waiting > 0 ? ' $waiting thing${waiting > 1 ? 's' : ''} waiting.' : ''}';
+      'Say "$name" any time. Turn this off in settings.${waiting > 0 ? ' · ${count(waiting, 'thing')} waiting' : ''}';
 
   static Future<void> stop() async {
     _init();

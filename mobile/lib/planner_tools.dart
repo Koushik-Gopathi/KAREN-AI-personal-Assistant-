@@ -45,9 +45,11 @@ class PlannerTools {
       'delete': {'type': 'boolean'},
       'confirmed': {'type': 'boolean', 'description': 'true only after the user agreed to the read-back'},
     }, ['what']),
-    _tool('undo_never', 'Start making a kind of Offer again after the user said never.', {
-      'kind': {'type': 'string', 'enum': ['reminders', 'study plan', 'date change']},
-    }, ['kind']),
+    _tool('deadline_info', "Look up any Deadline, including past or finished ones ('when was the DBMS exam?').",
+        {'what': _str("which Deadline, in the user's words")}, ['what']),
+    _tool('never_offers', "Kinds of Offer the user said never to make; give a kind to start offering it again.", {
+      'undo': {'type': 'string', 'enum': ['reminders', 'study plan', 'date change']},
+    }),
   ];
 
   static final names = {for (final t in tools) t['function']['name'] as String};
@@ -59,6 +61,7 @@ class PlannerTools {
         'deadline_done' => 'marking it done',
         'whats_due' => "checking what's due",
         'change_deadline' => 'updating the deadline',
+        'deadline_info' => 'looking it up',
         _ => name.replaceAll('_', ' '),
       };
 
@@ -84,7 +87,7 @@ class PlannerTools {
         final w = planner.waiting();
         result = {
           'count': w.length,
-          'offers': [for (final o in w) {'id': o.id, 'say': planner.say(o, now)}],
+          'offers': [for (final o in w) _offerForBrain(o, now)],
           if (w.isEmpty) 'say': 'Nothing waiting right now.',
         };
       case 'answer_offer':
@@ -97,7 +100,7 @@ class PlannerTools {
             onlyDaysBefore: number('only_days_before'), confirmed: flag('confirmed'), now: now);
         result = await _carryOut(a);
         final next = planner.waiting().where((o) => o.id != id).firstOrNull;
-        if (!a.needsConfirmation) result['next'] = next == null ? "That's everything." : {'id': next.id, 'say': planner.say(next, now)};
+        if (!a.needsConfirmation) result['next'] = next == null ? "That's everything for now." : _offerForBrain(next, now);
       case 'add_deadline':
         final due = parseDue(arg('due'));
         if (due == null) {
@@ -112,7 +115,7 @@ class PlannerTools {
           'saved': '${d.title}, ${Planner.spokenTime(d.due)}',
           if (planner.deadlines.length == before) 'note': 'already had this one; noted the user told you too',
           // The user is talking to Karen right now, so ask about these straight away.
-          if (fresh.isNotEmpty) 'ask_now': {'id': fresh.first.id, 'say': planner.say(fresh.first, now)},
+          if (fresh.isNotEmpty) 'ask_now': _offerForBrain(fresh.first, now),
         };
       case 'deadline_done':
         result = await _carryOut(planner.markDone(arg('what'), now: now));
@@ -131,16 +134,33 @@ class PlannerTools {
         result = await _carryOut(flag('delete') || newDue == null
             ? planner.deleteDeadline(arg('what'), confirmed: flag('confirmed'), now: now)
             : planner.fixDeadline(arg('what'), newDue, confirmed: flag('confirmed'), now: now));
-      case 'undo_never':
-        planner.undoNever(arg('kind'));
-        result = {'done': "I'll offer ${arg('kind')} again."};
+      case 'deadline_info':
+        final d = planner.lookUp(arg('what'));
+        result = d == null
+            ? {'error': "no Deadline like \"${arg('what')}\""}
+            : {'title': d.title, 'kind': d.kind, 'due': Planner.spokenTime(d.due), 'done': d.done,
+               'days_from_now': Planner.daysUntil(now, d.due), 'learned_from': d.sources};
+      case 'never_offers':
+        if (arg('undo').isNotEmpty) planner.undoNever(arg('undo'));
+        result = {
+          'never_offered': planner.neverKinds,
+          if (arg('undo').isNotEmpty) 'done': "I'll offer ${arg('undo')} again.",
+        };
       default:
         result = {'error': 'unknown tool $name'};
     }
-    await store.save();
-    await BackgroundListening.showWaiting(planner.waiting().length);
+    await saveAndShowCount();
     return result;
   }
+
+  /// Saves the Planner and updates the silent count in the listening notification.
+  static Future<void> saveAndShowCount() async {
+    await Store.instance.save();
+    await BackgroundListening.showWaiting(Store.instance.planner.waiting().length);
+  }
+
+  static Map<String, dynamic> _offerForBrain(Offer o, DateTime now) =>
+      {'id': o.id, 'say': Store.instance.planner.say(o, now)};
 
   /// Does the Planner's calendar effects and reports the outcome in the Brain's usual shape.
   static Future<Map<String, dynamic>> _carryOut(Answer a) async {
@@ -155,8 +175,8 @@ class PlannerTools {
           } else {
             Store.instance.planner.recordEvent(deadlineId, at, key);
           }
-        case DeleteCalendarEvent(:final eventId):
-          if (!await PhoneSkills.deleteEventByKey(eventId)) failed++;
+        case DeleteCalendarEvent(:final eventKey):
+          if (!await PhoneSkills.deleteEventByKey(eventKey)) failed++;
       }
     }
     return {

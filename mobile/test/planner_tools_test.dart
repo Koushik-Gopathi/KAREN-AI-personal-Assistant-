@@ -38,6 +38,14 @@ void main() {
     expect(result['will_do'], 'So: one reminder on Mon 21 Dec, 9:00 AM. Okay?');
   });
 
+  test('the user can hear which kinds of Offer they turned off, and turn one back on', () async {
+    await PlannerTools.run('add_deadline', {'title': 'Hostel fee', 'kind': 'fee', 'due': '2026-12-22'}, at: tue);
+    await PlannerTools.run('answer_offer', {'id': Store.instance.planner.waiting().single.id, 'decision': 'never'}, at: tue);
+
+    expect((await PlannerTools.run('never_offers', {}, at: tue))['never_offered'], ['reminders']);
+    expect((await PlannerTools.run('never_offers', {'undo': 'reminders'}, at: tue))['never_offered'], isEmpty);
+  });
+
   test("answering 'later' moves on to the next Offer", () async {
     await PlannerTools.run('add_deadline', {'title': 'Hostel fee', 'kind': 'fee', 'due': '2026-12-22'}, at: tue);
     await PlannerTools.run('add_deadline', {'title': 'Bus pass', 'kind': 'fee', 'due': '2026-12-28'}, at: tue);

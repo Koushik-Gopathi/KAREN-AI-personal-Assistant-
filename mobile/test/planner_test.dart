@@ -109,7 +109,7 @@ void main() {
     planner.addDeadline(
         title: 'CD assignment 3', kind: 'assignment', subject: 'Compiler Design', due: DateTime(2026, 12, 19, 17), source: 'AUMS', now: tue);
     final again = planner.addDeadline(
-        title: 'Compiler Design assignment', kind: 'assignment', subject: 'Compiler Design', due: DateTime(2026, 12, 20, 23, 59),
+        title: 'Compiler Design assignment', kind: 'assignment', subject: 'Compiler Design', due: DateTime(2026, 12, 19, 17),
         source: 'WhatsApp · CSE-B class', now: tue);
 
     expect(planner.deadlines, hasLength(1));
@@ -126,7 +126,7 @@ void main() {
     planner.recordEvent(cd.id, DateTime(2026, 12, 18, 9), 'ev2');
     planner.recordEvent(cd.id, DateTime(2026, 12, 19, 14), 'ev3');
 
-    planner.proposeDateChange(cd.id, DateTime(2026, 12, 21, 17), source: 'WhatsApp · CSE-B class', now: tue);
+    planner.proposeDateChange(cd.id, DateTime(2026, 12, 21, 17), source: 'WhatsApp · CSE-B class');
     expect(cd.due, DateTime(2026, 12, 19, 17), reason: 'not moved until the user says yes');
     final change = planner.waiting().single;
     expect(change.kind, 'date change');
@@ -150,7 +150,7 @@ void main() {
     planner.answer(planner.waiting().single.id, 'yes', now: tue);
     planner.recordEvent(os.id, DateTime(2026, 12, 16, 9), 'ev1');
     planner.recordEvent(os.id, DateTime(2026, 12, 17, 20, 59), 'ev2');
-    planner.proposeDateChange(os.id, DateTime(2026, 12, 18, 23, 59), source: 'WhatsApp · CSE-B class', now: tue);
+    planner.proposeDateChange(os.id, DateTime(2026, 12, 18, 23, 59), source: 'WhatsApp · CSE-B class');
 
     final wed = DateTime(2026, 12, 16, 10); // the first Reminder has already rung
     final result = planner.markDone('OS lab record', now: wed);
@@ -213,6 +213,96 @@ void main() {
     expect(deleted.effects, [const DeleteCalendarEvent('ev9')]);
     expect(planner.deadlines, isEmpty);
     expect(planner.waiting(), isEmpty);
+  });
+
+  test('moving a Deadline keeps the Reminder times the user chose, shifted, and leaves study sessions before it alone', () {
+    final planner = Planner();
+    final exam = planner.addDeadline(
+        title: 'DBMS exam', kind: 'exam', subject: 'DBMS', due: DateTime(2026, 12, 20, 9, 30), source: 'you', now: tue);
+    final reminders = planner.waiting().first, plan = planner.waiting().last;
+    planner.answer(reminders.id, 'yes', onlyDaysBefore: 1, confirmed: true, now: tue); // only Sat 19 Dec, 9 AM
+    planner.recordEvent(exam.id, DateTime(2026, 12, 19, 9), 'cal|r1');
+    planner.answer(plan.id, 'yes', now: tue); // study sessions Wed 16 to Sat 19 Dec, 7 PM
+    for (final day in [16, 17, 18, 19]) {
+      planner.recordEvent(exam.id, DateTime(2026, 12, day, 19), 'cal|s$day');
+    }
+
+    planner.proposeDateChange(exam.id, DateTime(2026, 12, 18, 9, 30), source: 'WhatsApp · CSE-B class');
+    final moved = planner.answer(planner.waiting().single.id, 'yes', now: tue);
+
+    expect(moved.effects, [
+      const DeleteCalendarEvent('cal|r1'),
+      const DeleteCalendarEvent('cal|s18'),
+      const DeleteCalendarEvent('cal|s19'),
+      AddCalendarEvent(exam.id, 'DBMS exam', DateTime(2026, 12, 17, 9)), // still "one day before"
+    ], reason: 'sessions on or after the new exam day go; the 16th and 17th stay');
+  });
+
+  test('a waiting Reminders Offer follows its Deadline when the date is fixed', () {
+    final planner = Planner();
+    planner.addDeadline(title: 'Hostel fee', kind: 'fee', due: DateTime(2026, 12, 22, 23, 59), source: 'you', now: tue);
+    planner.fixDeadline('hostel fee', DateTime(2026, 12, 28, 23, 59), confirmed: true, now: tue);
+
+    expect(planner.waiting().single.times,
+        [DateTime(2026, 12, 25, 9), DateTime(2026, 12, 27, 9), DateTime(2026, 12, 28, 20, 59)]);
+  });
+
+  test('"never" also retires other waiting Offers of that kind, and one undo brings it back', () {
+    final planner = Planner();
+    planner.addDeadline(title: 'Hostel fee', kind: 'fee', due: DateTime(2026, 12, 22, 23, 59), source: 'you', now: tue);
+    planner.addDeadline(title: 'Bus pass', kind: 'fee', due: DateTime(2026, 12, 28, 23, 59), source: 'you', now: tue);
+
+    planner.answer(planner.waiting().first.id, 'never', now: tue);
+    expect(planner.waiting(), isEmpty);
+    expect(planner.neverKinds, ['reminders']);
+
+    planner.undoNever('reminders');
+    expect(planner.neverKinds, isEmpty);
+  });
+
+  test('a different date for a known Deadline from another source is offered as a date change', () {
+    final planner = Planner();
+    final cd = planner.addDeadline(
+        title: 'CD assignment 3', kind: 'assignment', subject: 'Compiler Design', due: DateTime(2026, 12, 19, 17), source: 'AUMS', now: tue);
+    planner.answer(planner.waiting().single.id, 'later', now: tue);
+
+    planner.addDeadline(
+        title: 'CD assignment 3', kind: 'assignment', subject: 'Compiler Design', due: DateTime(2026, 12, 20, 17),
+        source: 'WhatsApp · CSE-B class', now: tue);
+
+    expect(cd.due, DateTime(2026, 12, 19, 17));
+    expect(planner.waiting().map((o) => o.kind), ['reminders', 'date change']);
+  });
+
+  test('answered Offers are forgotten one day after they were answered', () {
+    final planner = Planner();
+    planner.addDeadline(title: 'Hostel fee', kind: 'fee', due: DateTime(2026, 12, 28, 23, 59), source: 'you', now: tue);
+    planner.answer(planner.waiting().single.id, 'yes', now: tue);
+
+    planner.tick(DateTime(2026, 12, 16, 10));
+    expect(planner.offers, hasLength(1));
+    planner.tick(DateTime(2026, 12, 16, 11));
+    expect(planner.offers, isEmpty);
+  });
+
+  test('past and finished Deadlines can still be looked up', () {
+    final planner = Planner();
+    planner.addDeadline(title: 'DBMS exam', kind: 'exam', subject: 'DBMS', due: DateTime(2026, 12, 14, 9, 30), source: 'you', now: tue);
+    planner.addDeadline(title: 'OS lab record', kind: 'submission', subject: 'OS', due: DateTime(2026, 12, 17, 23, 59), source: 'you', now: tue);
+    planner.markDone('OS lab record', now: tue);
+
+    expect(planner.lookUp('when was the DBMS exam')?.title, 'DBMS exam');
+    expect(planner.lookUp('OS lab record')?.done, isTrue);
+  });
+
+  test('an exam tomorrow still gets a Study plan Offer with one session tonight... or none if no evening is left', () {
+    final planner = Planner();
+    planner.addDeadline(title: 'ML exam', kind: 'exam', subject: 'ML', due: DateTime(2026, 12, 17, 9, 30), source: 'you', now: tue);
+    expect(planner.waiting().map((o) => o.kind), ['reminders', 'study plan'], reason: 'Wed 16 Dec, 7 PM is still ahead');
+
+    final late = Planner();
+    late.addDeadline(title: 'ML exam', kind: 'exam', subject: 'ML', due: DateTime(2026, 12, 16, 9, 30), source: 'you', now: tue);
+    expect(late.waiting().map((o) => o.kind), ['reminders'], reason: 'exam tomorrow morning: no evening between');
   });
 
   test('Offers about a Deadline that has passed are retired when time moves on', () {
