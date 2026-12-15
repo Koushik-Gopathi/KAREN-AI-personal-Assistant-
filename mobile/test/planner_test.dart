@@ -339,4 +339,29 @@ void main() {
     loaded.addDeadline(title: 'Hostel fee', kind: 'fee', due: DateTime(2026, 12, 22, 23, 59), source: 'you', now: tue);
     expect(loaded.deadlines.map((d) => d.id).toSet(), hasLength(3), reason: 'new ids never clash with loaded ones');
   });
+
+  // Reply Offers (spec 3, #28 and #32): a question from a Chosen chat, with a draft Karen reads out.
+
+  Offer askRahul(Planner planner) => planner.addReplyOffer(
+      who: 'Rahul', message: 'Are you coming to the lab today?', draft: "Yes, I'll be there by 2.", replyKey: 'wa|rahul|42')!;
+
+  test('a reply Offer reads out who asked, what they asked and the draft', () {
+    final planner = Planner();
+    final offer = askRahul(planner);
+
+    expect(planner.waiting().single.id, offer.id);
+    expect(planner.say(offer, tue),
+        "Rahul asked: 'Are you coming to the lab today?'. I'd say: 'Yes, I'll be there by 2.'. Send it?");
+  });
+
+  test('saying yes to a reply Offer sends the draft as the reply and clears the Offer', () {
+    final planner = Planner();
+    final offer = askRahul(planner);
+
+    final sent = planner.answer(offer.id, 'yes', now: tue);
+
+    expect(sent.needsConfirmation, isFalse);
+    expect(sent.effects, [const SendReply('wa|rahul|42', "Yes, I'll be there by 2.")]);
+    expect(planner.waiting(), isEmpty);
+  });
 }
