@@ -29,6 +29,8 @@ Future<void> main() async {
   ));
   final cfg = await AnviConfig.load();
   await Store.instance.load();
+  Store.instance.planner.tick(DateTime.now()); // Offers due by now, and forget old ones (specs 1 and 2)
+  await Store.instance.save();
   runApp(AnviApp(cfg: cfg));
 }
 

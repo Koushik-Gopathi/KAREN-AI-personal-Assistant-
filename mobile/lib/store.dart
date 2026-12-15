@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'planner.dart';
+
 /// Karen's saved state on the phone: settings, long-term memory and chat history
 /// (one JSON file in the app's private storage).
 class Store {
@@ -42,6 +44,7 @@ class Store {
   final memories = <Map<String, dynamic>>[]; // {fact, added}
   final history = <Map<String, dynamic>>[]; // {at, you, karen, steps}
   final protocols = <String, Map<String, dynamic>>{}; // key -> {name, steps, saved, runs}
+  Planner planner = Planner(); // Offers and Deadlines (specs 1 and 2)
 
   File? _file;
 
@@ -62,6 +65,7 @@ class Store {
       memories.addAll((data['memories'] as List? ?? []).map((m) => Map<String, dynamic>.from(m)));
       history.addAll((data['history'] as List? ?? []).map((m) => Map<String, dynamic>.from(m)));
       (data['protocols'] as Map? ?? {}).forEach((k, v) => protocols['$k'] = Map<String, dynamic>.from(v as Map));
+      if (data['planner'] is Map) planner = Planner.fromJson(Map<String, dynamic>.from(data['planner']));
     } catch (_) {
       // first run or unreadable file: keep defaults
     }
@@ -85,6 +89,7 @@ class Store {
       'memories': memories,
       'history': history.length > 300 ? history.sublist(history.length - 300) : history,
       'protocols': protocols,
+      'planner': planner.toJson(),
     }));
     await tmp.rename(file.path);
   }

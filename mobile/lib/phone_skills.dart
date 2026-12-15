@@ -12,6 +12,8 @@ import 'package:notification_listener_service/notification_listener_service.dart
 import 'package:permission_handler/permission_handler.dart';
 import 'package:torch_light/torch_light.dart';
 
+import 'planner.dart';
+import 'planner_tools.dart';
 import 'store.dart';
 
 Map<String, dynamic> _tool(String name, String description,
@@ -321,9 +323,8 @@ class PhoneSkills {
     if (!await _calendarAllowed()) return {'error': 'calendar permission is off'};
     final begin = DateTime.tryParse(start);
     if (begin == null) return {'error': 'start must be a date-time like 2026-09-20T10:00'};
-    final calendars = (await _calendar.getCalendars() ?? []).where((c) => c.isReadOnly != true).toList();
-    if (calendars.isEmpty) return {'error': 'no writable calendar on this phone'};
-    final primary = calendars.firstWhere((c) => '${c.accountName}'.contains('@'), orElse: () => calendars.first);
+    final primary = await _writableCalendar();
+    if (primary == null) return {'error': 'no writable calendar on this phone'};
     final id = await _calendar.createEvent(
       calendarId: primary.id!,
       event: CalendarEvent(
@@ -334,6 +335,34 @@ class PhoneSkills {
       ),
     );
     return id == null ? {'error': "couldn't add the event"} : {'added': title, 'at': start, 'calendar': primary.name};
+  }
+
+  /// The calendar Karen writes to: the user's main writable calendar.
+  static Future<Calendar?> _writableCalendar() async {
+    final calendars = (await _calendar.getCalendars() ?? []).where((c) => c.isReadOnly != true).toList();
+    if (calendars.isEmpty) return null;
+    return calendars.firstWhere((c) => '${c.accountName}'.contains('@'), orElse: () => calendars.first);
+  }
+
+  /// A 15-minute event that rings at its start (a Reminder or a study session). Returns a key for
+  /// [deleteEventByKey], or null if it couldn't be added.
+  static Future<String?> addAlertEvent(String title, DateTime at) async {
+    if (!await _calendarAllowed()) return null;
+    final cal = await _writableCalendar();
+    if (cal == null) return null;
+    final id = await _calendar.createEvent(
+      calendarId: cal.id!,
+      event: CalendarEvent(title: title, startDate: at, endDate: at.add(const Duration(minutes: 15)), hasAlarm: true),
+    );
+    if (id == null) return null;
+    await _calendar.addReminder(calendarId: cal.id!, eventId: id, minutes: 0);
+    return '${cal.id}|$id';
+  }
+
+  static Future<bool> deleteEventByKey(String key) async {
+    final parts = key.split('|');
+    if (parts.length != 2 || !await _calendarAllowed()) return false;
+    return await _calendar.deleteEvent(calendarId: parts[0], eventId: parts[1]) == true;
   }
 
   // --- protocols ------------------------------------------------------------------------------------
@@ -373,8 +402,16 @@ class PhoneSkills {
       out['battery'] = await battery();
     } catch (_) {}
     out['remembered'] = Store.instance.memories.map((m) => m['fact']).toList().reversed.take(15).toList();
+    final planner = Store.instance.planner, now = DateTime.now();
+    planner.tick(now);
+    await PlannerTools.saveAndShowCount();
+    out['deadlines_soon'] = [
+      for (final d in planner.whatsDue(now).soon) {'title': d.title, 'due': Planner.spokenTime(d.due)}
+    ];
+    out['offers_waiting'] = planner.waiting().length;
     out['how_to_answer'] = 'A warm spoken briefing under 90 words: greeting, weather, 2-3 headlines, today\'s '
-        'events, and any remembered dates coming up soon.';
+        'events, Deadlines due soon (exams first), and how many Offers are waiting (say "ask me what I can do for '
+        'you"; don\'t read them out here).';
     return out;
   }
 }
