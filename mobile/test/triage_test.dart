@@ -160,4 +160,139 @@ void main() {
     expect(again.newMessages, 0);
     expect(brain.calls, hasLength(1));
   });
+
+  group('routing and the daily cap', () {
+    final dbms = {'id': 1, 'kind': 'deadline', 'title': 'DBMS exam', 'deadline_kind': 'exam', 'subject': 'DBMS',
+                  'due': '2026-12-20', 'deadline': '', 'draft': ''};
+
+    test('Groq is tried first; when it is busy, Haiku 5.5 on OpenRouter answers and what it cost is counted', () async {
+      final brain = FakeBrain({'groq': (_) => null, 'openrouter': (_) => items([dbms])});
+      final state = TriageState();
+      final planner = Planner();
+
+      await checkMessages(
+          source: FakeSource([msg(1, 'DBMS exam on 20 Dec')]), brain: brain, planner: planner, state: state, now: tue);
+
+      expect([for (final (r, _) in brain.calls) '$r'], ['groq openai/gpt-oss-20b', 'openrouter anthropic/claude-haiku-5.5']);
+      expect(planner.deadlines.single.title, 'DBMS exam');
+      // 2,000 tokens in at ₹9 a million and 500 out at ₹45 a million
+      expect(state.spentToday, closeTo(0.0405, 1e-9));
+      expect(state.spendDay, '2026-12-15');
+    });
+
+    test('Karen never sends message text to free OpenRouter models', () {
+      expect(triageRoutes.first.provider, 'groq');
+      expect(triageRoutes.where((r) => r.provider == 'openrouter').map((r) => r.model), ['anthropic/claude-haiku-5.5']);
+      expect(triageRoutes.any((r) => r.model.endsWith(':free')), isFalse);
+    });
+
+    test('at ₹1 spent today no paid call is made: triage says it hit today\'s limit and keeps the messages', () async {
+      final brain = FakeBrain({'groq': (_) => null, 'openrouter': (_) => items([dbms])});
+      final state = TriageState(lastCheckedId: 0, spendDay: '2026-12-15', spentToday: 1.0);
+      final planner = Planner();
+
+      final result = await checkMessages(
+          source: FakeSource([msg(1, 'DBMS exam on 20 Dec')]), brain: brain, planner: planner, state: state, now: tue);
+
+      expect([for (final (r, _) in brain.calls) r.provider], ['groq']);
+      expect(result.hitLimit, isTrue);
+      expect(result.say, contains("today's limit"));
+      expect(planner.deadlines, isEmpty);
+      expect(state.lastCheckedId, 0, reason: 'checked again tomorrow');
+    });
+
+    test('the free Brain still works at the cap, and the counter starts again the next day', () async {
+      final free = FakeBrain({'groq': (_) => items([dbms])});
+      final capped = TriageState(spendDay: '2026-12-15', spentToday: 1.0);
+      expect((await checkMessages(source: FakeSource([msg(1, 'DBMS exam on 20 Dec')]), brain: free, planner: Planner(),
+              state: capped, now: tue)).hitLimit, isFalse);
+
+      final paid = FakeBrain({'groq': (_) => null, 'openrouter': (_) => items([dbms])});
+      final yesterday = TriageState(spendDay: '2026-12-14', spentToday: 1.0);
+      final result = await checkMessages(
+          source: FakeSource([msg(1, 'DBMS exam on 20 Dec')]), brain: paid, planner: Planner(), state: yesterday, now: tue);
+      expect(result.hitLimit, isFalse);
+      expect(paid.calls, hasLength(2));
+      expect(yesterday.spendDay, '2026-12-15');
+      expect(yesterday.spentToday, closeTo(0.0405, 1e-9));
+    });
+
+    test('when no Brain can be reached, nothing changes and the messages are checked next time', () async {
+      final brain = FakeBrain({});
+      final state = TriageState();
+
+      final result = await checkMessages(
+          source: FakeSource([msg(1, 'DBMS exam on 20 Dec')]), brain: brain, planner: Planner(), state: state, now: tue);
+
+      expect(brain.calls, hasLength(2));
+      expect(result.hitLimit, isFalse);
+      expect(result.say, isNotNull);
+      expect(state.lastCheckedId, 0);
+    });
+  });
+
+  group('the Brain\'s JSON', () {
+    test('JSON that can\'t be read falls back to the next Brain; JSON in a code fence is fine', () async {
+      final brain = FakeBrain({
+        'groq': (_) => 'Sure! Here are the deadlines: DBMS exam',
+        'openrouter': (_) => '```json\n${items([{'id': 1, 'kind': 'deadline', 'title': 'DBMS exam', 'deadline_kind': 'exam',
+              'subject': 'DBMS', 'due': '2026-12-20', 'deadline': '', 'draft': ''}])}\n```',
+      });
+      final planner = Planner();
+
+      await checkMessages(source: FakeSource([msg(1, 'DBMS exam on 20 Dec')]), brain: brain, planner: planner,
+          state: TriageState(), now: tue);
+
+      expect(planner.deadlines.single.title, 'DBMS exam');
+    });
+
+    test('malformed answers and bad items are skipped without crashing, and those messages are not re-sent', () async {
+      final brain = FakeBrain({
+        'groq': (_) => '{"items": [',
+        'openrouter': (_) => jsonEncode({
+              'items': [
+                'not an item',
+                {'id': 'one', 'kind': 'deadline'},
+                {'id': 1, 'kind': 'deadline', 'title': 'DBMS exam', 'deadline_kind': 'exam', 'due': 'next week'},
+                {'id': 99, 'kind': 'deadline', 'title': 'Made up', 'deadline_kind': 'exam', 'due': '2026-12-20'},
+                {'id': 2, 'kind': 'deadline', 'title': 'Hostel fee', 'deadline_kind': 'rent', 'due': '2026-12-22'},
+              ]
+            }),
+      });
+      final planner = Planner();
+      final state = TriageState();
+
+      final result = await checkMessages(
+          source: FakeSource([msg(1, 'DBMS exam on 20 Dec'), msg(2, 'Hostel fee last date 22 Dec')]),
+          brain: brain, planner: planner, state: state, now: tue);
+
+      expect([for (final d in planner.deadlines) (d.title, d.kind)], [('Hostel fee', 'other')]);
+      expect(result.deadlines, hasLength(1));
+      expect(state.lastCheckedId, 2);
+    });
+
+    test('when no Brain gives readable JSON, Karen says so and moves on', () async {
+      final brain = FakeBrain({'groq': (_) => 'nope', 'openrouter': (_) => '{"answer": 42}'});
+      final state = TriageState();
+
+      final result = await checkMessages(source: FakeSource([msg(1, 'DBMS exam on 20 Dec')]), brain: brain,
+          planner: Planner(), state: state, now: tue);
+
+      expect(result.say, isNotNull);
+      expect(result.deadlines, isEmpty);
+      expect(state.lastCheckedId, 1, reason: 'the same text would fail the same way, and cost again');
+    });
+  });
+
+  test('many messages go in batches of 20, one Brain call each', () async {
+    final source = FakeSource([for (var i = 1; i <= 25; i++) msg(i, 'Quiz $i on 20 Dec')]);
+    final brain = FakeBrain({'groq': (sent) => items([for (final m in sent) ignore(m['id'] as int)])});
+    final state = TriageState();
+
+    final result = await checkMessages(source: source, brain: brain, planner: Planner(), state: state, now: tue);
+
+    expect([for (final (_, user) in brain.calls) FakeBrain.sentIn(user).length], [20, 5]);
+    expect(result.sentToBrain, 25);
+    expect(state.lastCheckedId, 25);
+  });
 }

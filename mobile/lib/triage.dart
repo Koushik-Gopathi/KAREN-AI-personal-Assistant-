@@ -79,7 +79,11 @@ class TriageResult {
   final List<Deadline> deadlines; // Deadlines learned from messages (new ones, or ones also told before)
   final int dateChanges; // date-change Offers made
   final List<ReplyCandidate> replies; // for reply Offers
+  final bool hitLimit; // today's spending cap stopped the check
+  final String? say; // what Karen tells the user when the check couldn't finish
   const TriageResult({
+    this.hitLimit = false,
+    this.say,
     this.newMessages = 0,
     this.sentToBrain = 0,
     this.deadlines = const [],
@@ -159,7 +163,19 @@ DateTime? _parseDue(String text) {
 String _isoDay(DateTime t) =>
     '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
 
-/// Checks messages kept since the last check.
+/// Spending on message checks stops here each day (spec 3: ₹1 a day).
+const dailyCapRupees = 1.0;
+
+/// At most this many messages go in one Brain call.
+const maxBatch = 20;
+
+const limitSay = "I've hit today's limit for checking messages, so I'll look at the rest tomorrow.";
+const unreachableSay = "I couldn't reach the AI to check your messages. I'll try again next time.";
+const unreadableSay = "I couldn't make sense of some of your messages, so I skipped them.";
+
+/// Checks messages kept since the last check: free filters first, then one Brain call per batch of
+/// [maxBatch]. Deadlines and date changes go into [planner]; reply drafts come back in the result.
+/// [state] is updated: the last checked id moves past everything handled, and paid calls are counted.
 Future<TriageResult> checkMessages({
   required MessageSource source,
   required TriageBrain brain,
@@ -168,42 +184,39 @@ Future<TriageResult> checkMessages({
   required DateTime now,
   List<BrainRoute> routes = triageRoutes,
 }) async {
+  final today = _isoDay(now);
+  if (state.spendDay != today) {
+    state
+      ..spendDay = today
+      ..spentToday = 0;
+  }
   final fresh = await source.newMessages(state.lastCheckedId);
   final worth = fresh.where(MessageFilter.worthChecking).toList();
   final deadlines = <Deadline>[];
   final replies = <ReplyCandidate>[];
   var dateChanges = 0;
-  if (worth.isNotEmpty) {
-    final user = jsonEncode({
-      'today': '${_isoDay(now)} (${Planner.spokenTime(now)})',
-      'known_deadlines': [
-        for (final d in planner.deadlines.where((d) => !d.done)) {'title': d.title, 'due': d.due.toIso8601String()}
-      ],
-      'messages': [
-        for (final m in worth)
-          {
-            'id': m.id,
-            'app': m.app,
-            'chat': m.chat,
-            'from': m.sender,
-            'group': m.isGroup,
-            'mentions_student': m.mentionsUser,
-            'text': m.text.length > 600 ? m.text.substring(0, 600) : m.text,
-          }
-      ],
-    });
-    String? answer;
-    for (final route in routes) {
-      try {
-        answer = (await brain.complete(route, system: _system, user: user, maxTokens: 60 * worth.length)).text;
-        break;
-      } on BrainUnavailable {
-        continue;
-      }
+  String? say;
+  var hitLimit = false;
+  var lastId = fresh.isEmpty ? state.lastCheckedId : fresh.last.id;
+
+  for (var start = 0; start < worth.length; start += maxBatch) {
+    final batch = worth.sublist(start, start + maxBatch < worth.length ? start + maxBatch : worth.length);
+    final answer = await _ask(brain, routes, state, _prompt(batch, planner, now), maxTokens: 60 * batch.length);
+    if (answer is _Stopped) {
+      // Keep these messages (and the ones after them) for next time.
+      lastId = batch.first.id - 1;
+      hitLimit = answer.limit;
+      say = answer.limit ? limitSay : unreachableSay;
+      break;
     }
-    final byId = {for (final m in worth) m.id: m};
-    for (final item in (jsonDecode(answer!)['items'] as List).whereType<Map>()) {
-      final m = byId[item['id']];
+    if (answer is! _Items) {
+      say = unreadableSay;
+      continue;
+    }
+    final byId = {for (final m in batch) m.id: m};
+    for (final item in answer.items) {
+      final id = item['id'];
+      final m = id is num ? byId[id.toInt()] : null;
       if (m == null) continue;
       String field(String k) => '${item[k] ?? ''}'.trim();
       final kind = field('kind');
@@ -227,7 +240,88 @@ Future<TriageResult> checkMessages({
       }
     }
   }
-  if (fresh.isNotEmpty) state.lastCheckedId = fresh.last.id;
+  state.lastCheckedId = lastId;
   return TriageResult(
-      newMessages: fresh.length, sentToBrain: worth.length, deadlines: deadlines, dateChanges: dateChanges, replies: replies);
+    newMessages: fresh.length,
+    sentToBrain: worth.length,
+    deadlines: deadlines,
+    dateChanges: dateChanges,
+    replies: replies,
+    hitLimit: hitLimit,
+    say: say,
+  );
+}
+
+/// The user message of a triage call: today's date, the open Deadlines (to spot moved dates) and the batch.
+String _prompt(List<SavedMessage> batch, Planner planner, DateTime now) => jsonEncode({
+      'today': Planner.spokenTime(now),
+      'known_deadlines': [
+        for (final d in planner.deadlines.where((d) => !d.done)) {'title': d.title, 'due': d.due.toIso8601String()}
+      ],
+      'messages': [
+        for (final m in batch)
+          {
+            'id': m.id,
+            'app': m.app,
+            'chat': m.chat,
+            'from': m.sender,
+            'group': m.isGroup,
+            'mentions_student': m.mentionsUser,
+            'text': m.text.length > 600 ? m.text.substring(0, 600) : m.text,
+          }
+      ],
+    });
+
+sealed class _Answer {}
+
+class _Items extends _Answer {
+  final List<Map> items;
+  _Items(this.items);
+}
+
+/// No route gave JSON Karen could read.
+class _Unreadable extends _Answer {}
+
+/// No route could be used: all busy or unreachable, or the paid ones are over today's cap ([limit]).
+class _Stopped extends _Answer {
+  final bool limit;
+  _Stopped(this.limit);
+}
+
+/// Tries each route in turn. Paid routes are skipped when the call could take today's spending past the cap.
+Future<_Answer> _ask(TriageBrain brain, List<BrainRoute> routes, TriageState state, String user,
+    {required int maxTokens}) async {
+  var capped = false;
+  var unreadable = false;
+  for (final route in routes) {
+    if (route.paid && state.spentToday + route.cost((_system.length + user.length) ~/ 3, maxTokens) > dailyCapRupees) {
+      capped = true;
+      continue;
+    }
+    final TriageReply reply;
+    try {
+      reply = await brain.complete(route, system: _system, user: user, maxTokens: maxTokens);
+    } on BrainUnavailable {
+      continue;
+    }
+    if (route.paid) state.spentToday += route.cost(reply.inputTokens, reply.outputTokens);
+    final items = _readItems(reply.text);
+    if (items != null) return _Items(items);
+    unreadable = true;
+  }
+  if (capped) return _Stopped(true);
+  return unreadable ? _Unreadable() : _Stopped(false);
+}
+
+/// The `items` of the Brain's JSON, tolerating a code fence or words around it; null if there are none.
+List<Map>? _readItems(String text) {
+  final from = text.indexOf('{'), to = text.lastIndexOf('}');
+  if (from < 0 || to < from) return null;
+  try {
+    final json = jsonDecode(text.substring(from, to + 1));
+    final items = json is Map ? json['items'] : null;
+    return items is List ? items.whereType<Map>().toList() : null;
+  } on FormatException {
+    return null;
+  }
 }
