@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<!-- PROTOTYPE, throwaway. Answers two map tickets for Phase 1:
+     #10 "How should an Offer look and be answered on the laptop and phone?" and
+     #21 "How should the what's-due list look on the phone?"
+     Three variants each, switchable via ?screen=offers|due&variant=A|B|C (arrows in the bottom bar or ← →).
+     Everything is in memory. Nothing here is production code. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE · Karen Offers and what's due</title>
+<style>
+  :root { --bg:#080B14; --surface:#0B111D; --card:#111a2b; --cyan:#5FE3FF; --text:#D6E4EE; --muted:#6C7A88;
+          --amber:#E7C26B; --red:#FF7A8A; --green:#7BE0A5; --shade:#1d2230; --shadeCard:#2a3040; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#05070c; color:var(--text); font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+         display:flex; gap:28px; justify-content:center; align-items:flex-start; padding:24px 16px 110px; flex-wrap:wrap; }
+  .phone { width:380px; height:780px; border-radius:38px; border:10px solid #1a1f2b; background:#000; position:relative; overflow:hidden;
+           box-shadow:0 20px 60px rgba(0,0,0,.6); flex:none; }
+  .status { height:28px; display:flex; justify-content:space-between; align-items:center; padding:0 18px; font-size:12px; color:#cfd6e0; position:relative; z-index:5; }
+  .screen { position:absolute; inset:28px 0 0 0; overflow:auto; }
+  .panel { width:360px; background:#0c1220; border:1px solid #1c2638; border-radius:14px; padding:14px 16px; font-size:12.5px; flex:none; }
+  .panel h3 { margin:0 0 6px; font-size:13px; color:var(--cyan); letter-spacing:.5px; }
+  .panel .q { color:#b8c7d3; margin:0 0 10px; }
+  .panel pre { white-space:pre-wrap; background:#070b14; border:1px solid #18233a; border-radius:8px; padding:8px; margin:6px 0 10px; max-height:300px; overflow:auto; font-size:11.5px; color:#cfe3ee; }
+  .panel label { display:block; margin:8px 0 2px; color:#9fb0bf; }
+  .log div { color:#9fb0bf; border-left:2px solid #24324a; padding-left:6px; margin:3px 0; }
+  /* "another app" under the notification shade */
+  .otherapp { position:absolute; inset:0; background:linear-gradient(#202020,#111); }
+  .otherapp .vid { height:210px; background:repeating-linear-gradient(45deg,#2b2b2b 0 12px,#262626 12px 24px); display:flex; align-items:center; justify-content:center; color:#777; }
+  .otherapp .line { height:12px; background:#2a2a2a; border-radius:6px; margin:12px 16px; }
+  .shade { position:absolute; inset:0; background:rgba(20,24,34,.92); backdrop-filter:blur(6px); padding:10px 10px 30px; overflow:auto; }
+  .qs { display:flex; gap:8px; margin:4px 6px 12px; }
+  .qs span { flex:1; height:34px; border-radius:17px; background:#2d3446; }
+  .notif { background:var(--shadeCard); border-radius:18px; padding:12px 14px; margin:8px 4px; color:#e8edf3; }
+  .notif .app { font-size:11.5px; color:#9fb3c8; display:flex; gap:6px; align-items:center; }
+  .notif .app b { color:var(--cyan); font-weight:600; }
+  .notif .title { font-weight:600; margin-top:4px; }
+  .notif .body { color:#c9d3de; margin-top:2px; font-size:13px; }
+  .notif .quote { border-left:3px solid #3d4a63; padding-left:8px; margin:6px 0; color:#aab8c7; font-size:12.5px; }
+  .actions { display:flex; gap:4px; margin-top:8px; }
+  .actions button { background:none; border:none; color:var(--cyan); font-weight:600; font-size:12.5px; padding:6px 8px; border-radius:8px; cursor:pointer; }
+  .actions button:hover { background:#36405a; }
+  .held { font-size:11px; color:var(--amber); margin-top:6px; }
+  .done { opacity:.55; }
+  .tag { display:inline-block; font-size:10.5px; padding:1px 7px; border-radius:9px; background:#26324a; color:#a9c2d8; margin-left:4px; }
+  .karen { position:absolute; inset:0; background:var(--bg); padding:14px; overflow:auto; }
+  .karen h2 { margin:6px 0 12px; font-weight:300; letter-spacing:1px; font-size:20px; }
+  .sec { font-size:10.5px; letter-spacing:2px; color:var(--muted); margin:16px 2px 6px; text-transform:uppercase; }
+  .row { display:flex; gap:10px; align-items:center; background:var(--surface); border:1px solid #152036; border-radius:12px; padding:10px 12px; margin:6px 0; }
+  .row .ic { width:30px; height:30px; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:15px; flex:none; }
+  .row .main { flex:1; min-width:0; }
+  .row .t { font-weight:500; } .row .s { font-size:11.5px; color:var(--muted); }
+  .chip { font-size:11px; padding:3px 8px; border-radius:10px; white-space:nowrap; }
+  .soon { background:#3a1f28; color:var(--red); } .mid { background:#3a321c; color:var(--amber); } .far { background:#14283a; color:var(--cyan); }
+  .orb { width:150px; height:150px; border-radius:50%; margin:26px auto 18px; background:radial-gradient(circle at 40% 35%,#9ff1ff 0,#2bb8d8 30%,#0a3548 65%,transparent 70%); box-shadow:0 0 60px #1d6f8a; }
+  .bubble { position:absolute; right:10px; top:240px; width:56px; height:56px; border-radius:50%; background:radial-gradient(circle at 40% 35%,#9ff1ff,#1d8fb0 60%,#0a3548); box-shadow:0 6px 18px rgba(0,0,0,.6); cursor:pointer; }
+  .bubble .count { position:absolute; top:-4px; right:-4px; background:var(--red); color:#fff; font-size:11px; border-radius:10px; padding:1px 6px; }
+  .sheet { position:absolute; left:0; right:0; bottom:0; background:var(--surface); border-radius:22px 22px 0 0; padding:14px 16px 20px; box-shadow:0 -10px 30px rgba(0,0,0,.6); max-height:78%; overflow:auto; }
+  .sheet textarea { width:100%; background:#0a1220; color:var(--text); border:1px solid #22314c; border-radius:10px; padding:8px; font:inherit; }
+  .btn { background:var(--cyan); color:#04202a; border:none; border-radius:18px; padding:8px 14px; font-weight:600; cursor:pointer; }
+  .btn.ghost { background:#16243a; color:var(--text); }
+  .strip { display:flex; gap:6px; overflow:auto; padding-bottom:6px; }
+  .day { min-width:42px; text-align:center; padding:6px 0; border-radius:10px; background:var(--surface); cursor:pointer; font-size:12px; }
+  .day.sel { outline:2px solid var(--cyan); }
+  .day .dots { height:8px; display:flex; justify-content:center; gap:3px; margin-top:3px; }
+  .day .dots i { width:6px; height:6px; border-radius:50%; display:block; }
+  .widget { background:rgba(11,17,29,.92); border:1px solid #1b2a44; border-radius:22px; padding:12px 14px; margin:10px 0; }
+  .home { position:absolute; inset:0; background:linear-gradient(160deg,#243b55,#141e30); padding:16px; }
+  .apps { display:grid; grid-template-columns:repeat(4,1fr); gap:18px; margin-top:20px; }
+  .apps span { width:52px; height:52px; border-radius:14px; background:rgba(255,255,255,.12); display:block; margin:auto; }
+  /* the floating prototype switcher: deliberately NOT part of the design */
+  #switcher { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:#fff; color:#111; border-radius:30px; padding:6px 8px;
+              display:flex; align-items:center; gap:8px; box-shadow:0 8px 30px rgba(0,0,0,.5); font:600 13px system-ui; z-index:99; }
+  #switcher button { border:none; background:#eee; border-radius:20px; padding:6px 12px; cursor:pointer; font:inherit; }
+  #switcher button.on { background:#111; color:#fff; }
+  #switcher .lbl { min-width:250px; text-align:center; }
+</style>
+</head>
+<body>
+<div class="phone"><div class="status"><span id="clock">10:32</span><span>5G ▲ 78%</span></div><div class="screen" id="screen"></div></div>
+<div class="panel">
+  <h3>PROTOTYPE · what is this?</h3>
+  <p class="q" id="question"></p>
+  <label>Phone time (quiet hours are 11 PM to 7 AM)</label>
+  <input type="range" id="time" min="0" max="1439" step="15" value="630" style="width:100%">
+  <label>Last actions</label>
+  <div class="log" id="log"><div>Nothing yet. Tap the buttons on the phone.</div></div>
+  <label>State (in memory)</label>
+  <pre id="state"></pre>
+</div>
+<div id="switcher">
+  <button data-screen="offers">Offers</button><button data-screen="due">What's due</button>
+  <button id="prev">←</button><span class="lbl" id="lbl"></span><button id="next">→</button>
+</div>
+<script>
+const TODAY = new Date(2026, 11, 15); // Tue 15 Dec 2026
+const params = new URLSearchParams(location.search);
+let screen = params.get('screen') || 'offers';
+let variant = params.get('variant') || 'A';
+let minutes = 630;
+let openOffer = null, selDay = 0;
+const NAMES = {
+  offers: { A: 'One notification per Offer', B: 'One grouped Karen notification + inbox', C: 'Silent; a Karen bubble over your app' },
+  due: { A: 'Timeline list', B: 'Calendar strip', C: 'Under the orb + home-screen widget' },
+};
+const QUESTIONS = {
+  offers: 'Ticket "How should an Offer look and be answered?" Karen is in the background while you use another app (grey). How should her Offers reach you, and how do you answer? Android allows at most 3 buttons on a notification. Drag the time into 11 PM to 7 AM to see quiet hours.',
+  due: 'Ticket "How should the what\'s-due list look?" Where do you see your Deadlines, what does each one show, and how do you mark one done or change it?',
+};
+const deadlines = [
+  { id: 'os', title: 'OS lab record', kind: 'submission', subject: 'Operating Systems', due: new Date(2026, 11, 17, 23, 59), sources: ['WhatsApp · CSE-B class'], reminders: 'offered', done: false },
+  { id: 'cd', title: 'Compiler Design assignment 3', kind: 'assignment', subject: 'Compiler Design', due: new Date(2026, 11, 19, 17, 0), sources: ['AUMS'], reminders: 'set', done: false },
+  { id: 'dbms', title: 'DBMS end-semester exam', kind: 'exam', subject: 'DBMS', due: new Date(2026, 11, 20, 9, 30), sources: ['AUMS', 'WhatsApp · CSE-B class'], reminders: 'set', done: false },
+  { id: 'fee', title: 'Hostel fee', kind: 'fee', subject: '', due: new Date(2026, 11, 22, 23, 59), sources: ['you'], reminders: 'set', done: false },
+  { id: 'ml', title: 'ML mini-project review', kind: 'other', subject: 'Machine Learning', due: new Date(2027, 0, 6, 11, 0), sources: ['you'], reminders: 'none', done: false },
+];
+const offers = [
+  { id: 'o1', kind: 'reminders', urgent: false, title: 'Reminders for OS lab record?', body: 'Due Thu 17 Dec, 11:59 PM. I can remind you tomorrow and 3 hours before.', yes: 'Remind me', status: 'new' },
+  { id: 'o2', kind: 'reply', urgent: true, title: 'Reply to Rahul?', quote: 'Rahul (CSE-B class): are you coming to the lab tomorrow?', body: 'Draft: "Yes, I\'ll be there by 9."', yes: 'Send', status: 'new' },
+  { id: 'o3', kind: 'study plan', urgent: false, title: 'Study plan for DBMS?', body: 'Your DBMS exam is in 5 days (Sun 20 Dec). I can plan 4 study sessions.', yes: 'Show plan', status: 'new' },
+  { id: 'o4', kind: 'date change', urgent: true, title: 'Compiler Design moved to 21 Dec?', quote: 'CSE-B class: CD assignment 3 deadline extended to Monday 21st', body: 'Move it and shift its reminders?', yes: 'Move it', status: 'new' },
+];
+const log = [];
+const kindIcon = { exam: ['📝', '#3a1f28'], assignment: ['📄', '#14283a'], submission: ['📥', '#1a2b22'], fee: ['₹', '#3a321c'], other: ['•', '#1c2233'] };
+const DAY = 864e5;
+const quiet = () => minutes >= 23 * 60 || minutes < 7 * 60;
+const hhmm = m => { const h = Math.floor(m / 60), mm = String(m % 60).padStart(2, '0'); return `${(h % 12) || 12}:${mm} ${h < 12 ? 'AM' : 'PM'}`; };
+const daysLeft = d => Math.ceil((new Date(d.due.getFullYear(), d.due.getMonth(), d.due.getDate()) - TODAY) / DAY);
+const fmt = d => d.due.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }) + (d.due.getHours() === 23 ? '' : ', ' + d.due.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }));
+const chip = d => { const n = daysLeft(d); const cls = n <= 2 ? 'soon' : n <= 7 ? 'mid' : 'far'; return `<span class="chip ${cls}">${n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'in ' + n + ' days'}</span>`; };
+const live = () => deadlines.filter(d => !d.done && daysLeft(d) >= -1).sort((a, b) => a.due - b.due);
+
+function act(id, what) {
+  const o = offers.find(x => x.id === id), d = deadlines.find(x => x.id === id);
+  if (o) {
+    o.status = what === 'yes' ? 'accepted' : what === 'later' ? 'not now (back in the Briefing)' : what === 'never' ? 'never for this kind' : what;
+    if (what === 'yes' && o.id === 'o1') deadlines[0].reminders = 'set';
+    if (what === 'yes' && o.id === 'o4') { deadlines[1].due = new Date(2026, 11, 21, 17, 0); deadlines[1].sources.push('WhatsApp · CSE-B class'); }
+    log.unshift(`${o.title} → ${o.status}`);
+  }
+  if (d) { d.done = what === 'done' ? true : d.done; log.unshift(`${d.title} → ${what}`); }
+  openOffer = null; render();
+}
+const pending = () => offers.filter(o => o.status === 'new');
+const btns = (o, labels) => `<div class="actions">${labels.map(([w, t]) => `<button onclick="act('${o.id}','${w}')">${t}</button>`).join('')}</div>`;
+const heldNote = o => quiet() && !(o.urgent && false) ? `<div class="held">🌙 Quiet hours: held for the 7:00 AM Briefing</div>` : '';
+
+const V = {
+  offers: {
+    A() {
+      const items = pending().map(o => `<div class="notif"><div class="app"><b>Karen</b>· ${o.kind} · now</div>
+        <div class="title">${o.title}</div>${o.quote ? `<div class="quote">${o.quote}</div>` : ''}<div class="body">${o.body}</div>
+        ${quiet() ? heldNote(o) : btns(o, [['yes', o.yes], ['later', 'Not now'], ['never', o.kind === 'reply' ? 'Edit' : 'Never for this']])}</div>`).join('');
+      return `<div class="otherapp"><div class="vid">another app (YouTube)</div><div class="line"></div><div class="line" style="width:60%"></div></div>
+        <div class="shade"><div class="qs"><span></span><span></span><span></span><span></span></div>${items || '<p style="text-align:center;color:#8a97a8">No Offers waiting</p>'}</div>`;
+    },
+    B() {
+      const p = pending();
+      const rows = p.map(o => `<div style="display:flex;align-items:center;gap:8px;margin:6px 0"><span style="flex:1;font-size:13px">${o.title}</span>
+        <button class="btn" style="padding:4px 10px" onclick="act('${o.id}','yes')">✓</button><button class="btn ghost" style="padding:4px 10px" onclick="act('${o.id}','later')">✕</button></div>`).join('');
+      const inbox = openOffer === 'inbox' ? `<div class="sheet"><b style="color:var(--cyan)">Offers</b><p class="s" style="color:var(--muted);margin:2px 0 8px">Inside Karen's app</p>
+        ${p.map(o => `<div class="row"><div class="main"><div class="t">${o.title}</div><div class="s">${o.quote ? o.quote + '<br>' : ''}${o.body}</div>
+        ${btns(o, [['yes', o.yes], ['later', 'Not now'], ['never', 'Never for this']])}</div></div>`).join('')}
+        <button class="btn ghost" onclick="openOffer=null;render()">Close</button></div>` : '';
+      return `<div class="otherapp"><div class="vid">another app (YouTube)</div><div class="line"></div></div>
+        <div class="shade"><div class="qs"><span></span><span></span><span></span><span></span></div>
+        ${p.length ? `<div class="notif"><div class="app"><b>Karen</b>· ${p.length} Offers · now</div><div class="title">${p.length} things I can do for you</div>
+        ${quiet() ? `<div class="held">🌙 Quiet hours: all held for the 7:00 AM Briefing</div>` : rows}
+        <div class="actions"><button onclick="openOffer='inbox';render()">Open all</button></div></div>` : '<p style="text-align:center;color:#8a97a8">No Offers waiting</p>'}</div>${inbox}`;
+    },
+    C() {
+      const p = pending(), o = offers.find(x => x.id === openOffer);
+      const sheet = o ? `<div class="sheet"><div class="app" style="color:var(--muted);font-size:11.5px">KAREN · ${o.kind}</div><div class="t" style="font-weight:600;margin:4px 0">${o.title}</div>
+        ${o.quote ? `<div class="quote">${o.quote}</div>` : ''}<div style="color:#c9d3de;margin-bottom:8px">${o.body}</div>
+        ${o.kind === 'reply' ? `<textarea rows="2">Yes, I'll be there by 9.</textarea>` : ''}
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn" onclick="act('${o.id}','yes')">${o.yes}</button>
+        <button class="btn ghost" onclick="act('${o.id}','later')">Not now</button><button class="btn ghost" onclick="act('${o.id}','answered by voice')">🎤 Say it</button></div>
+        <p style="font-size:11px;color:var(--muted)">🎤 lets you answer like "yes, but only 1 day before"</p></div>`
+        : p.length ? `<div class="sheet" style="max-height:46%"><b style="color:var(--cyan)">${p.length} Offers</b>${p.map(x => `<div class="row" onclick="openOffer='${x.id}';render()" style="cursor:pointer"><div class="main"><div class="t">${x.title}</div><div class="s">${x.kind}</div></div><span>›</span></div>`).join('')}</div>` : '';
+      return `<div class="otherapp"><div class="vid">another app (YouTube)</div><div class="line"></div><div class="line" style="width:70%"></div></div>
+        ${quiet() ? `<div class="bubble" style="opacity:.45" title="Quiet hours"></div><div class="held" style="position:absolute;right:8px;top:300px">🌙 held</div>`
+        : p.length ? `<div class="bubble" onclick="openOffer=openOffer?null:'list';render()"><span class="count">${p.length}</span></div>` : ''}
+        ${quiet() ? '' : openOffer ? sheet : ''}`;
+    },
+  },
+  due: {
+    A() {
+      const L = live(), g = { 'Overdue': [], 'Next 3 days': [], 'This week': [], 'Later': [] };
+      L.forEach(d => { const n = daysLeft(d); (n < 0 ? g['Overdue'] : n <= 3 ? g['Next 3 days'] : n <= 7 ? g['This week'] : g['Later']).push(d); });
+      return `<div class="karen"><h2>What's due</h2>${Object.entries(g).filter(([, v]) => v.length).map(([k, v]) => `<div class="sec">${k}</div>` + v.map(d => `
+        <div class="row"><div class="ic" style="background:${kindIcon[d.kind][1]}">${kindIcon[d.kind][0]}</div>
+        <div class="main"><div class="t">${d.title}</div><div class="s">${fmt(d)} · ${d.sources.join(' + ')} · ${d.reminders === 'set' ? '🔔 reminders on' : d.reminders === 'offered' ? '🔕 reminders offered' : '🔕 no reminders'}</div></div>
+        ${chip(d)}<button class="btn ghost" style="padding:4px 9px" onclick="act('${d.id}','done')">✓</button></div>`).join('')).join('')}
+        <p style="color:var(--muted);font-size:12px;margin-top:14px">Say "add a Deadline" or "I submitted the OS record". ✓ marks done and cancels its reminders.</p></div>`;
+    },
+    B() {
+      const L = live(), days = [...Array(14)].map((_, i) => new Date(TODAY.getTime() + i * DAY));
+      const on = day => L.filter(d => d.due.toDateString() === day.toDateString());
+      const next = L.find(d => d.kind === 'exam');
+      const sel = days[selDay];
+      return `<div class="karen"><h2>What's due</h2>
+        ${next ? `<div class="row" style="border-color:#4a2330"><div class="ic" style="background:#3a1f28">📝</div><div class="main"><div class="t">Next exam: ${next.subject}</div><div class="s">${fmt(next)}</div></div>${chip(next)}</div>` : ''}
+        <div class="strip">${days.map((d, i) => `<div class="day ${i === selDay ? 'sel' : ''}" onclick="selDay=${i};render()"><div style="color:var(--muted);font-size:10px">${d.toLocaleDateString('en-IN', { weekday: 'short' })}</div>${d.getDate()}
+        <div class="dots">${on(d).map(x => `<i style="background:${x.kind === 'exam' ? 'var(--red)' : 'var(--cyan)'}"></i>`).join('')}</div></div>`).join('')}</div>
+        <div class="sec">${sel.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
+        ${on(sel).map(d => `<div class="row"><div class="ic" style="background:${kindIcon[d.kind][1]}">${kindIcon[d.kind][0]}</div><div class="main"><div class="t">${d.title}</div><div class="s">${d.sources.join(' + ')}</div></div>
+        <button class="btn ghost" style="padding:4px 9px" onclick="act('${d.id}','done')">✓</button></div>`).join('') || '<p style="color:var(--muted)">Nothing due this day. Tap a day with a dot.</p>'}
+        <div class="sec">Later</div>${L.filter(d => daysLeft(d) > 13).map(d => `<div class="s" style="color:var(--muted)">${d.title} · ${fmt(d)}</div>`).join('')}</div>`;
+    },
+    C() {
+      const L = live().slice(0, 3);
+      return selDay % 2 === 0
+        ? `<div class="karen" style="text-align:center"><div class="orb"></div><div style="font-family:monospace;color:var(--muted);letter-spacing:2px;font-size:11px">SAY “KAREN” TO WAKE</div>
+          <div class="sec" style="text-align:left">Next up</div>${L.map(d => `<div class="row" style="text-align:left"><div class="ic" style="background:${kindIcon[d.kind][1]}">${kindIcon[d.kind][0]}</div><div class="main"><div class="t">${d.title}</div></div>${chip(d)}</div>`).join('')}
+          <button class="btn ghost" style="margin-top:8px" onclick="selDay=1;render()">Home-screen widget →</button></div>`
+        : `<div class="home"><div style="color:#dfe8f2;font-size:40px;font-weight:200">${hhmm(minutes).replace(/ (AM|PM)/, '')}</div><div style="color:#b9c7d8">Tue, 15 Dec</div>
+          <div class="widget"><div style="display:flex;justify-content:space-between;color:var(--cyan);font-size:12px"><b>Karen · due soon</b><span>${live().length}</span></div>
+          ${L.map(d => `<div style="display:flex;justify-content:space-between;margin-top:8px;font-size:13px"><span>${kindIcon[d.kind][0]} ${d.title}</span>${chip(d)}</div>`).join('')}</div>
+          <div class="apps">${'<span></span>'.repeat(8)}</div><button class="btn ghost" style="margin-top:20px" onclick="selDay=0;render()">← Karen's screen</button></div>`;
+    },
+  },
+};
+
+function render() {
+  document.getElementById('screen').innerHTML = V[screen][variant]();
+  document.getElementById('lbl').textContent = `${variant} (${NAMES[screen][variant]})`;
+  document.getElementById('question').textContent = QUESTIONS[screen];
+  document.getElementById('clock').textContent = hhmm(minutes) + (quiet() ? ' 🌙' : '');
+  document.querySelectorAll('[data-screen]').forEach(b => b.classList.toggle('on', b.dataset.screen === screen));
+  document.getElementById('log').innerHTML = log.length ? log.slice(0, 8).map(l => `<div>${l}</div>`).join('') : '<div>Nothing yet. Tap the buttons on the phone.</div>';
+  document.getElementById('state').textContent = JSON.stringify({
+    time: hhmm(minutes), quietHours: quiet(),
+    offers: offers.map(o => ({ title: o.title, urgent: o.urgent, status: o.status })),
+    deadlines: deadlines.map(d => ({ title: d.title, due: fmt(d), sources: d.sources, reminders: d.reminders, done: d.done })),
+  }, null, 1);
+  try { history.replaceState(null, '', `?screen=${screen}&variant=${variant}`); } catch (_) { /* opened as a snapshot: no URL to update */ }
+}
+const keys = ['A', 'B', 'C'];
+const step = n => { variant = keys[(keys.indexOf(variant) + n + 3) % 3]; openOffer = null; selDay = 0; render(); };
+document.getElementById('prev').onclick = () => step(-1);
+document.getElementById('next').onclick = () => step(1);
+document.querySelectorAll('[data-screen]').forEach(b => b.onclick = () => { screen = b.dataset.screen; openOffer = null; render(); });
+document.getElementById('time').oninput = e => { minutes = +e.target.value; render(); };
+addEventListener('keydown', e => { if (e.target.closest('input,textarea,[contenteditable]')) return; if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); });
+render();
+</script>
+</body>
+</html>
