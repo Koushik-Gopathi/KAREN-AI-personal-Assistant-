@@ -237,16 +237,50 @@ class Planner {
     }
     offer.status = 'done';
     final effects = _add(d, d.title, times);
-    return Answer('Done: ${effects.length} reminders for ${d.title} are in your calendar.', effects: effects);
+    return Answer(
+        'Done: ${effects.length == 1 ? 'a reminder' : '${effects.length} reminders'} for ${d.title} '
+        '${effects.length == 1 ? 'is' : 'are'} in your calendar.',
+        effects: effects);
+  }
+
+  /// The open Deadline the user means by [what] ("the OS lab record", "DBMS").
+  Deadline? find(String what) {
+    final words = what.toLowerCase();
+    return deadlines.where((d) => !d.done &&
+        (_similar(what, d.title) ||
+            (d.subject.isNotEmpty && RegExp('\\b${RegExp.escape(d.subject.toLowerCase())}\\b').hasMatch(words)))).firstOrNull;
+  }
+
+  /// The user corrects a Deadline's date or time. Read back first; with [confirmed] it moves, and its
+  /// upcoming Reminders move with it.
+  Answer fixDeadline(String what, DateTime newDue, {bool confirmed = false, required DateTime now}) {
+    final d = find(what);
+    if (d == null) return Answer("I couldn't find \"$what\" in your Deadlines.");
+    if (!confirmed) return Answer('So: ${d.title} on ${spokenTime(newDue)}. Okay?', needsConfirmation: true);
+    final hadReminders = calendar.any((c) => c.deadlineId == d.id && c.at.isAfter(now));
+    d.due = newDue;
+    final effects = [..._removeUpcoming(d, now), if (hadReminders) ..._add(d, d.title, reminderTimes(d, now))];
+    return Answer('Changed ${d.title} to ${spokenTime(newDue)}${hadReminders ? ' and moved its reminders' : ''}.',
+        effects: effects);
+  }
+
+  /// The user deletes a Deadline that was wrong. Read back first; with [confirmed] it goes, with its
+  /// upcoming calendar events and its Offers.
+  Answer deleteDeadline(String what, {bool confirmed = false, required DateTime now}) {
+    final d = find(what);
+    if (d == null) return Answer("I couldn't find \"$what\" in your Deadlines.");
+    if (!confirmed) return Answer('Delete ${d.title} on ${spokenTime(d.due)}?', needsConfirmation: true);
+    final effects = _removeUpcoming(d, now);
+    deadlines.remove(d);
+    offers.removeWhere((o) => o.deadlineId == d.id);
+    calendar.removeWhere((c) => c.deadlineId == d.id);
+    return Answer('Deleted ${d.title}.', effects: effects);
   }
 
   /// The user finished a Deadline ("I submitted the OS lab record"): mark it done, cancel its upcoming
   /// Reminders and retire its Offers.
   Answer markDone(String what, {required DateTime now}) {
-    final words = what.toLowerCase();
-    final d = deadlines.where((d) => !d.done &&
-        (_similar(what, d.title) || (d.subject.isNotEmpty && RegExp('\\b${RegExp.escape(d.subject.toLowerCase())}\\b').hasMatch(words))))
-        .firstOrNull;
+    final d = find(what);
     if (d == null) return Answer("I couldn't find \"$what\" in your Deadlines.");
     d.done = true;
     for (final o in offers.where((o) => o.deadlineId == d.id && o.status == 'waiting')) {

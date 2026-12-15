@@ -182,6 +182,39 @@ void main() {
     expect(planner.deadlines, hasLength(1), reason: 'kept for questions about old Deadlines');
   });
 
+  test('the user can fix a Deadline\'s date: read back first, then moved with its upcoming Reminders', () {
+    final planner = Planner();
+    final exam = planner.addDeadline(
+        title: 'DBMS exam', kind: 'exam', subject: 'DBMS', due: DateTime(2026, 12, 30, 9, 30), source: 'you', now: tue);
+    planner.answer(planner.waiting().single.id, 'yes', now: tue);
+    planner.recordEvent(exam.id, DateTime(2026, 12, 23, 9), 'ev1');
+
+    final readBack = planner.fixDeadline('DBMS exam', DateTime(2026, 12, 30, 14), now: tue);
+    expect(readBack.needsConfirmation, isTrue);
+    expect(readBack.say, contains('Wed 30 Dec, 2:00 PM'));
+    expect(exam.due, DateTime(2026, 12, 30, 9, 30));
+
+    final fixed = planner.fixDeadline('DBMS exam', DateTime(2026, 12, 30, 14), confirmed: true, now: tue);
+    expect(exam.due, DateTime(2026, 12, 30, 14));
+    expect(fixed.effects.first, const DeleteCalendarEvent('ev1'));
+    expect(fixed.effects.whereType<AddCalendarEvent>(), hasLength(4));
+  });
+
+  test('the user can delete a Deadline, which removes its upcoming events and Offers', () {
+    final planner = Planner();
+    final fee = planner.addDeadline(title: 'Hostel fee', kind: 'fee', due: DateTime(2026, 12, 22, 23, 59), source: 'you', now: tue);
+    planner.answer(planner.waiting().single.id, 'yes', now: tue);
+    planner.recordEvent(fee.id, DateTime(2026, 12, 19, 9), 'ev9');
+
+    expect(planner.deleteDeadline('hostel fee', now: tue).needsConfirmation, isTrue);
+    expect(planner.deadlines, hasLength(1));
+
+    final deleted = planner.deleteDeadline('hostel fee', confirmed: true, now: tue);
+    expect(deleted.effects, [const DeleteCalendarEvent('ev9')]);
+    expect(planner.deadlines, isEmpty);
+    expect(planner.waiting(), isEmpty);
+  });
+
   test('Offers about a Deadline that has passed are retired when time moves on', () {
     final planner = Planner();
     planner.addDeadline(title: 'Hostel fee', kind: 'fee', due: DateTime(2026, 12, 16, 23, 59), source: 'you', now: tue);
