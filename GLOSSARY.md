@@ -38,6 +38,12 @@ _Avoid_: digest, daily summary
 A date by which the user has to do or face something, such as an exam or a submission. Karen learns it from the user, the college portal, or messages.
 _Avoid_: due date, task, event
 
+### Shipping
+
+**Release**:
+A new version of the Karen phone app that installs over the previous one and contains everything from earlier **Releases**. Releases are numbered from Release 0.
+_Avoid_: separate APK, build, drop
+
 ### Safety
 
 **Confirmation**:
