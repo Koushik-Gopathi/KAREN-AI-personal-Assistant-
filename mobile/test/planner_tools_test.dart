@@ -1,15 +1,102 @@
 // The voice tools for Offers and Deadlines: every tool the Brain sees is handled, and a Deadline told by
 // voice comes back with an Offer to ask about straight away.
+import 'dart:convert';
+
+import 'package:anvi/message_tools.dart';
+import 'package:anvi/messages.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/planner_tools.dart';
 import 'package:anvi/store.dart';
+import 'package:anvi/triage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 final tue = DateTime(2026, 12, 15, 10, 30);
 
+/// Messages the phone's listener kept, and the replies sent through it.
+class FakePhone implements MessageSource {
+  final kept = <SavedMessage>[];
+  final sent = <(String, String)>[];
+  bool replyGone = false; // the notification was cleared, so its reply action no longer works
+
+  @override
+  Future<List<SavedMessage>> newMessages(int afterId) async => kept.where((m) => m.id > afterId).toList();
+  @override
+  Future<List<String>> chatsSeen() async => [];
+  @override
+  Future<List<String>> chosenChats() async => [];
+  @override
+  Future<void> setChosenChats(List<String> chats) async {}
+  @override
+  Future<void> forgetMessages() async {}
+  @override
+  Future<ReplyOutcome> sendReply(String replyKey, String text) async {
+    if (replyGone) return const ReplyOutcome(error: 'gone');
+    sent.add((replyKey, text));
+    return const ReplyOutcome(sent: true);
+  }
+}
+
+/// A triage Brain that answers every message it is sent with the item [answer] gives for it.
+class FakeTriageBrain implements TriageBrain {
+  final Map<String, Object?> Function(Map<String, dynamic> message) answer;
+  var calls = 0;
+  FakeTriageBrain(this.answer);
+
+  @override
+  Future<TriageReply> complete(BrainRoute route, {required String system, required String user, required int maxTokens}) async {
+    calls++;
+    final messages = (jsonDecode(user)['messages'] as List).cast<Map<String, dynamic>>();
+    return TriageReply(jsonEncode({'items': [for (final m in messages) answer(m)]}), inputTokens: 500, outputTokens: 100);
+  }
+}
+
+Map<String, Object?> item(int id, String kind,
+        {String title = '', String deadlineKind = 'other', String due = '', String draft = ''}) =>
+    {'id': id, 'kind': kind, 'title': title, 'deadline_kind': deadlineKind, 'subject': '', 'due': due, 'deadline': '',
+     'draft': draft};
+
+late FakePhone phone;
+
+SavedMessage arjunAsks(int id, String text) => SavedMessage(
+    id: id, app: 'whatsapp', chat: 'Arjun', sender: 'Arjun', text: text, postedAt: tue, replyKey: 'arjun-key');
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUp(() => Store.instance.planner = Planner());
+  setUp(() {
+    Store.instance.planner = Planner();
+    Store.instance.triage = TriageState();
+    MessageTools.source = phone = FakePhone();
+    PlannerTools.triageBrain = FakeTriageBrain((m) => item(m['id'] as int, 'ignore'));
+  });
+
+  test("'anything for me?' checks new messages first, so a Deadline from a watched chat is offered", () async {
+    phone.kept.add(SavedMessage(
+        id: 7, app: 'whatsapp', chat: 'CSE-B class 2026', sender: 'Ravi', text: 'DBMS exam on 20 Dec at 9:30',
+        postedAt: tue, isGroup: true));
+    PlannerTools.triageBrain = FakeTriageBrain(
+        (m) => item(m['id'] as int, 'deadline', title: 'DBMS exam', deadlineKind: 'exam', due: '2026-12-20T09:30'));
+
+    final result = await PlannerTools.run('offers_waiting', {}, at: tue);
+
+    expect(result['count'], 2, reason: 'Reminders, and a Study plan for an exam 5 days away');
+    expect(result['offers'][0]['say'], startsWith('DBMS exam is due Sun 20 Dec, 9:30 AM'));
+    expect(Store.instance.planner.deadlines.single.sources, ['WhatsApp · CSE-B class 2026']);
+    expect(Store.instance.triage.lastCheckedId, 7);
+  });
+
+  test("a person's question becomes a reply Offer, and 'send' replies through the notification", () async {
+    phone.kept.add(arjunAsks(3, 'Are you coming to the lab tomorrow?'));
+    PlannerTools.triageBrain = FakeTriageBrain((m) => item(m['id'] as int, 'reply', draft: "Yes, I'll be there."));
+
+    final offers = await PlannerTools.run('offers_waiting', {}, at: tue);
+    expect(offers['offers'][0]['say'],
+        "Arjun asked: 'Are you coming to the lab tomorrow?'. I'd say: 'Yes, I'll be there.'. Send it?");
+
+    final result = await PlannerTools.run('answer_offer', {'id': offers['offers'][0]['id'], 'decision': 'yes'}, at: tue);
+
+    expect(phone.sent, [('arjun-key', "Yes, I'll be there.")]);
+    expect(result['done'], "Sent to Arjun: 'Yes, I'll be there.'.");
+  });
 
   test('every Offer and Deadline tool the Brain can call is handled', () async {
     for (final name in PlannerTools.names) {

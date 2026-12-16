@@ -1,9 +1,12 @@
 // Brain tools for Offers and Deadlines (specs 1 and 2). The Brain understands what the user says;
 // the Planner decides what happens; this file carries out the Planner's effects on the phone.
 import 'background.dart';
+import 'message_tools.dart';
 import 'phone_skills.dart';
 import 'planner.dart';
 import 'store.dart';
+import 'triage.dart';
+import 'triage.dart' as triage show checkMessages;
 
 Map<String, dynamic> _tool(String name, String description,
         [Map<String, dynamic> props = const {}, List<String> required = const []]) =>
@@ -19,6 +22,10 @@ Map<String, dynamic> _tool(String name, String description,
 Map<String, dynamic> _str(String d) => {'type': 'string', 'description': d};
 
 class PlannerTools {
+  /// The Brain that checks saved messages (specs 3 and 4); set at app start, and by tests to a fake.
+  /// Without one, messages are not checked.
+  static TriageBrain? triageBrain;
+
   static final tools = [
     _tool('offers_waiting',
         "Things Karen noticed she can do for the user (Offers). Use for 'anything for me?'. Say the count, then read "
@@ -84,11 +91,13 @@ class PlannerTools {
     Map<String, dynamic> result;
     switch (name) {
       case 'offers_waiting':
+        final check = await checkMessages(now);
         final w = planner.waiting();
         result = {
           'count': w.length,
           'offers': [for (final o in w) _offerForBrain(o, now)],
           if (w.isEmpty) 'say': 'Nothing waiting right now.',
+          if (check?.say != null) 'messages_note': check!.say,
         };
       case 'answer_offer':
         final id = number('id');
@@ -148,6 +157,35 @@ class PlannerTools {
         };
       default:
         result = {'error': 'unknown tool $name'};
+    }
+    await saveAndShowCount();
+    return result;
+  }
+
+  static Future<TriageResult?>? _checking;
+
+  /// Checks the messages kept from Chosen chats since last time (on "anything for me?", the Briefing and
+  /// app start): Deadlines and date changes go into the Planner, and reply drafts become reply Offers.
+  /// One check at a time; null when there is no triage Brain or the messages can't be read.
+  static Future<TriageResult?> checkMessages(DateTime now) {
+    final brain = triageBrain;
+    if (brain == null) return Future.value();
+    return _checking ??= _check(brain, now).whenComplete(() => _checking = null);
+  }
+
+  static Future<TriageResult?> _check(TriageBrain brain, DateTime now) async {
+    final store = Store.instance;
+    final TriageResult result;
+    try {
+      result = await triage.checkMessages(
+          source: MessageTools.source, brain: brain, planner: store.planner, state: store.triage, now: now);
+    } catch (_) {
+      return null; // no listener (not Android, or Notification access off): nothing to check
+    }
+    for (final r in result.replies) {
+      // With no reply key the notification is already gone: sending will offer to open the chat instead.
+      store.planner.addReplyOffer(
+          who: r.message.sender, message: r.message.text, draft: r.draft, replyKey: r.message.replyKey ?? '');
     }
     await saveAndShowCount();
     return result;
