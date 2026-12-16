@@ -5,8 +5,7 @@ import 'message_tools.dart';
 import 'phone_skills.dart';
 import 'planner.dart';
 import 'store.dart';
-import 'triage.dart';
-import 'triage.dart' as triage show checkMessages;
+import 'triage.dart' as triage;
 
 Map<String, dynamic> _tool(String name, String description,
         [Map<String, dynamic> props = const {}, List<String> required = const []]) =>
@@ -24,7 +23,7 @@ Map<String, dynamic> _str(String d) => {'type': 'string', 'description': d};
 class PlannerTools {
   /// The Brain that checks saved messages (specs 3 and 4); set at app start, and by tests to a fake.
   /// Without one, messages are not checked.
-  static TriageBrain? triageBrain;
+  static triage.TriageBrain? triageBrain;
 
   static final tools = [
     _tool('offers_waiting',
@@ -34,6 +33,7 @@ class PlannerTools {
       'id': {'type': 'integer'},
       'decision': {'type': 'string', 'enum': ['yes', 'later', 'never']},
       'only_days_before': {'type': 'integer', 'description': "for 'only N days before'"},
+      'draft': _str('for a reply Offer: the reply as the user changed it'),
       'confirmed': {'type': 'boolean', 'description': 'true only after the user agreed to the read-back'},
     }, ['id', 'decision']),
     _tool('add_deadline', 'Save a Deadline the user told you (exam, assignment, submission, fee...).', {
@@ -105,9 +105,13 @@ class PlannerTools {
           result = {'error': 'no waiting Offer with that id; call offers_waiting'};
           break;
         }
+        final who = planner.offers.firstWhere((o) => o.id == id).who;
         final a = planner.answer(id, arg('decision'),
-            onlyDaysBefore: number('only_days_before'), confirmed: flag('confirmed'), now: now);
-        result = await _carryOut(a);
+            onlyDaysBefore: number('only_days_before'),
+            draft: arg('draft').isEmpty ? null : arg('draft'),
+            confirmed: flag('confirmed'),
+            now: now);
+        result = await _carryOut(a, who: who);
         final next = planner.waiting().where((o) => o.id != id).firstOrNull;
         if (!a.needsConfirmation) result['next'] = next == null ? "That's everything for now." : _offerForBrain(next, now);
       case 'add_deadline':
@@ -162,20 +166,20 @@ class PlannerTools {
     return result;
   }
 
-  static Future<TriageResult?>? _checking;
+  static Future<triage.TriageResult?>? _checking;
 
   /// Checks the messages kept from Chosen chats since last time (on "anything for me?", the Briefing and
   /// app start): Deadlines and date changes go into the Planner, and reply drafts become reply Offers.
   /// One check at a time; null when there is no triage Brain or the messages can't be read.
-  static Future<TriageResult?> checkMessages(DateTime now) {
+  static Future<triage.TriageResult?> checkMessages(DateTime now) {
     final brain = triageBrain;
     if (brain == null) return Future.value();
     return _checking ??= _check(brain, now).whenComplete(() => _checking = null);
   }
 
-  static Future<TriageResult?> _check(TriageBrain brain, DateTime now) async {
+  static Future<triage.TriageResult?> _check(triage.TriageBrain brain, DateTime now) async {
     final store = Store.instance;
-    final TriageResult result;
+    final triage.TriageResult result;
     try {
       result = await triage.checkMessages(
           source: MessageTools.source, brain: brain, planner: store.planner, state: store.triage, now: now);
@@ -197,13 +201,25 @@ class PlannerTools {
     await BackgroundListening.showWaiting(Store.instance.planner.waiting().length);
   }
 
+  /// Replies through the notification's reply action; false when there is no reply key or it failed.
+  static Future<bool> _sendReply(String replyKey, String text) async {
+    if (replyKey.isEmpty) return false;
+    try {
+      return (await MessageTools.source.sendReply(replyKey, text)).sent;
+    } catch (_) {
+      return false; // the listener isn't there (Notification access off)
+    }
+  }
+
   static Map<String, dynamic> _offerForBrain(Offer o, DateTime now) =>
       {'id': o.id, 'say': Store.instance.planner.say(o, now)};
 
-  /// Does the Planner's calendar effects and reports the outcome in the Brain's usual shape.
-  static Future<Map<String, dynamic>> _carryOut(Answer a) async {
+  /// Does the Planner's effects (calendar changes, a reply to [who]) and reports the outcome in the
+  /// Brain's usual shape.
+  static Future<Map<String, dynamic>> _carryOut(Answer a, {String who = ''}) async {
     if (a.needsConfirmation) return {'needs_confirmation': true, 'will_do': a.say};
     var failed = 0;
+    Map<String, dynamic>? notSent;
     for (final e in a.effects) {
       switch (e) {
         case AddCalendarEvent(:final deadlineId, :final title, :final at):
@@ -215,8 +231,19 @@ class PlannerTools {
           }
         case DeleteCalendarEvent(:final eventKey):
           if (!await PhoneSkills.deleteEventByKey(eventKey)) failed++;
+        case SendReply(:final replyKey, :final text):
+          if (!await _sendReply(replyKey, text)) {
+            notSent = {
+              'not_sent': "The reply couldn't be sent from the notification (it was cleared).",
+              'offer_instead': "Offer to open $who's WhatsApp chat with the text filled in; on a yes call "
+                  'whatsapp_message with this number and message.',
+              'number': who,
+              'message': text,
+            };
+          }
       }
     }
+    if (notSent != null) return notSent;
     return {
       'done': a.say,
       if (failed > 0) 'warning': "$failed calendar change${failed > 1 ? 's' : ''} failed; is calendar permission on?",

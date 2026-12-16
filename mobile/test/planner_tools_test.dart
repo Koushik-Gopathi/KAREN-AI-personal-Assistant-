@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:anvi/message_tools.dart';
 import 'package:anvi/messages.dart';
+import 'package:anvi/phone_skills.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/planner_tools.dart';
 import 'package:anvi/store.dart';
@@ -96,6 +97,62 @@ void main() {
 
     expect(phone.sent, [('arjun-key', "Yes, I'll be there.")]);
     expect(result['done'], "Sent to Arjun: 'Yes, I'll be there.'.");
+  });
+
+  test("when the notification was cleared, 'send' offers to open the chat with the text filled in", () async {
+    phone.kept.add(arjunAsks(3, 'Are you coming to the lab tomorrow?'));
+    phone.replyGone = true;
+    PlannerTools.triageBrain = FakeTriageBrain((m) => item(m['id'] as int, 'reply', draft: "Yes, I'll be there."));
+    final offers = await PlannerTools.run('offers_waiting', {}, at: tue);
+
+    final result = await PlannerTools.run('answer_offer', {'id': offers['offers'][0]['id'], 'decision': 'yes'}, at: tue);
+
+    expect(phone.sent, isEmpty);
+    expect(result['done'], isNull, reason: 'nothing was sent, so Karen must not say it was');
+    expect(result['offer_instead'], contains('whatsapp_message'));
+    expect((result['number'], result['message']), ('Arjun', "Yes, I'll be there."));
+  });
+
+  test('a reply with no reply key is never sent, and the chat is offered instead', () async {
+    phone.kept.add(SavedMessage(
+        id: 4, app: 'whatsapp', chat: 'Arjun', sender: 'Arjun', text: 'Coming?', postedAt: tue)); // no replyKey
+    PlannerTools.triageBrain = FakeTriageBrain((m) => item(m['id'] as int, 'reply', draft: 'Yes.'));
+    final offers = await PlannerTools.run('offers_waiting', {}, at: tue);
+
+    final result = await PlannerTools.run('answer_offer', {'id': offers['offers'][0]['id'], 'decision': 'yes'}, at: tue);
+
+    expect(phone.sent, isEmpty);
+    expect(result['offer_instead'], contains('whatsapp_message'));
+    expect(result['message'], 'Yes.');
+  });
+
+  test('a changed draft is read back first, and only the new draft is sent after a yes', () async {
+    phone.kept.add(arjunAsks(3, 'Are you coming to the lab tomorrow?'));
+    PlannerTools.triageBrain = FakeTriageBrain((m) => item(m['id'] as int, 'reply', draft: "Yes, I'll be there."));
+    final id = (await PlannerTools.run('offers_waiting', {}, at: tue))['offers'][0]['id'];
+
+    final readBack = await PlannerTools.run(
+        'answer_offer', {'id': id, 'decision': 'yes', 'draft': "I'll be late, around 10"}, at: tue);
+    expect(readBack['needs_confirmation'], isTrue);
+    expect(readBack['will_do'], "So I'll send Arjun: 'I'll be late, around 10'. Send it?");
+    expect(phone.sent, isEmpty);
+
+    await PlannerTools.run(
+        'answer_offer', {'id': id, 'decision': 'yes', 'draft': "I'll be late, around 10", 'confirmed': true}, at: tue);
+    expect(phone.sent, [('arjun-key', "I'll be late, around 10")]);
+  });
+
+  test('the Briefing checks new messages first, so their Deadlines and Offers are counted', () async {
+    phone.kept.add(SavedMessage(
+        id: 7, app: 'gmail', chat: 'Prof. Meera', sender: 'Prof. Meera', text: 'Assignment 3 due 17 Dec',
+        postedAt: tue));
+    PlannerTools.triageBrain = FakeTriageBrain((m) =>
+        item(m['id'] as int, 'deadline', title: 'Assignment 3', deadlineKind: 'assignment', due: '2026-12-17'));
+
+    final briefing = await PhoneSkills.briefing(at: tue);
+
+    expect(briefing['deadlines_soon'], [{'title': 'Assignment 3', 'due': 'Thu 17 Dec, 11:59 PM'}]);
+    expect(briefing['offers_waiting'], 1);
   });
 
   test('every Offer and Deadline tool the Brain can call is handled', () async {

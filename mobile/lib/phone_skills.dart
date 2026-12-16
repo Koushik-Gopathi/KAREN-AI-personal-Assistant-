@@ -393,7 +393,10 @@ class PhoneSkills {
   }
 
   // --- briefing -------------------------------------------------------------------------------------
-  static Future<Map<String, dynamic>> briefing() async {
+  static Future<Map<String, dynamic>> briefing({DateTime? at}) async {
+    final now = at ?? DateTime.now();
+    // Messages from Chosen chats first, so their Deadlines and Offers are in the briefing.
+    final check = await PlannerTools.checkMessages(now);
     final out = <String, dynamic>{};
     try {
       out['today'] = (await calendarEvents(1))['events'];
@@ -402,13 +405,14 @@ class PhoneSkills {
       out['battery'] = await battery();
     } catch (_) {}
     out['remembered'] = Store.instance.memories.map((m) => m['fact']).toList().reversed.take(15).toList();
-    final planner = Store.instance.planner, now = DateTime.now();
+    final planner = Store.instance.planner;
     planner.tick(now);
     await PlannerTools.saveAndShowCount();
     out['deadlines_soon'] = [
       for (final d in planner.whatsDue(now).soon) {'title': d.title, 'due': Planner.spokenTime(d.due)}
     ];
     out['offers_waiting'] = planner.waiting().length;
+    if (check?.say != null) out['messages_note'] = check!.say;
     out['how_to_answer'] = 'A warm spoken briefing under 90 words: greeting, weather, 2-3 headlines, today\'s '
         'events, Deadlines due soon (exams first), and how many Offers are waiting (say "ask me what I can do for '
         'you"; don\'t read them out here).';
