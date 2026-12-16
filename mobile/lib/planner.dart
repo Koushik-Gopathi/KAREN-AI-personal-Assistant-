@@ -49,10 +49,7 @@ class CalendarEntry {
 }
 
 /// Something the app must do outside the Planner after an operation.
-///
-/// Not sealed for now: planner_tools.dart does not carry out [SendReply] yet (spec 3, #34), and a sealed
-/// class would make its switch fail to compile. Seal it again once that switch handles every effect.
-abstract class Effect {
+sealed class Effect {
   const Effect();
 }
 
