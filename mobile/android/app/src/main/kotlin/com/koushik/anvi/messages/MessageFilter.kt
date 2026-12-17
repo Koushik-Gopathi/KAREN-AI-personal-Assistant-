@@ -77,7 +77,7 @@ class MessageFilter(private val clock: () -> Long) {
                     text = m.text,
                     postedAt = m.postedAt,
                     isGroup = !isEmail && notification.isGroup,
-                    mentionsUser = !isEmail && mentions(m.text, notification.userNames + userNames),
+                    mentionsUser = !isEmail && mentions(m.text, notification.userNames, userNames),
                     replyKey = if (isEmail) null else notification.replyKey,
                 )
             }
@@ -92,9 +92,15 @@ class MessageFilter(private val clock: () -> Long) {
     /** Saved messages posted before this are deleted. */
     fun retentionCutoff(): Long = clock() - RETENTION_MS
 
-    private fun mentions(text: String, userNames: List<String>): Boolean {
+    /**
+     * Whether [text] names the user. Short words from the notification's names are skipped as noise, but a
+     * name the user said themselves (like "KG") counts from two letters.
+     */
+    private fun mentions(text: String, shownNames: List<String>, toldNames: List<String>): Boolean {
         val words = ChatName.words(text)
-        return userNames.flatMap { ChatName.words(it) }.filter { it.length >= 3 }.any { it in words }
+        val names = shownNames.flatMap { ChatName.words(it) }.filter { it.length >= 3 } +
+            toldNames.flatMap { ChatName.words(it) }.filter { it.length >= 2 }
+        return names.any { it in words }
     }
 
     private fun keyOf(app: String, chat: String, sender: String, postedAt: Long, text: String): String {
