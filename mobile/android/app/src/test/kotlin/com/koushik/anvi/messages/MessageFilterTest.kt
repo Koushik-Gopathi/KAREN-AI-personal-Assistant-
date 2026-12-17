@@ -61,12 +61,21 @@ class MessageFilterTest {
     }
 
     @Test
-    fun `matches a spoken chat name loosely against the real one`() {
+    fun `a Chosen chat matches only the chat with the same name, ignoring case, spaces and punctuation`() {
         val group = whatsApp("CSE-B class 2026", msg("Priya", "Exam on Friday"), isGroup = true)
 
-        assertEquals(listOf("Exam on Friday"), keptTexts(group, listOf("CSE B")))
-        assertEquals(listOf("Exam on Friday"), keptTexts(group, listOf("cseb")))
         assertEquals(listOf("Exam on Friday"), keptTexts(group, listOf("cse-b class 2026")))
+        assertEquals(listOf("Exam on Friday"), keptTexts(group, listOf("CSE B Class 2026")))
+        assertTrue(keptTexts(group, listOf("CSE B")).isEmpty())
+    }
+
+    @Test
+    fun `choosing a person does not also keep a longer chat that starts with their name`() {
+        val family = whatsApp("Amma's family", msg("Ravi", "Dinner at 8"), isGroup = true)
+        val amma = whatsApp("Amma", msg("Amma", "Call me"))
+
+        assertTrue(keptTexts(family, listOf("Amma")).isEmpty())
+        assertEquals(listOf("Call me"), keptTexts(amma, listOf("Amma")))
     }
 
     @Test
@@ -163,6 +172,9 @@ class MessageFilterTest {
             "try this one: Xy7\$kq!29",
             "my pin is 4321",
             "key sk_live_9a8b7c6d5e4f3g2h1i0j",
+            "card 4111 1111 1111 1111 exp 12/29",
+            "use 5500-0000-0000-0004 for the fee",
+            "number is 4111111111111111",
         )
         val chat = whatsApp("Ravi", *dropped.map { msg("Ravi", it) }.toTypedArray())
 
@@ -178,6 +190,7 @@ class MessageFilterTest {
             "Fee last date is 20 Dec",
             "Pay the semester fee of Rs 45,000 by 20 Dec through net banking",
             "Call me at 10",
+            "Call me on +91 98765 43210 before the exam on 20 Dec",
         )
         val chat = whatsApp("Ravi", *kept.map { msg("Ravi", it) }.toTypedArray())
 
@@ -245,6 +258,13 @@ class MessageFilterTest {
     }
 
     @Test
+    fun `names the user told Karen by voice count as mentions too`() {
+        val group = whatsApp("CSE-B", msg("Priya", "KG can you bring the charger"), isGroup = true)
+
+        assertTrue(filter.capture(group, listOf("CSE-B"), userNames = listOf("Koushik", "KG")).kept.single().mentionsUser)
+    }
+
+    @Test
     fun `nothing counts as a mention when the user's name is unknown`() {
         val group = whatsApp("CSE-B", msg("Priya", "@Koushik hi"), isGroup = true)
 
@@ -270,8 +290,10 @@ class MessageFilterTest {
 
     @Test
     fun `tells whether a stored chat is still chosen, for forgetting a chat that was dropped`() {
-        assertTrue(filter.isChosen("CSE-B class 2026", null, listOf("CSE B")))
-        assertTrue(filter.isChosen("Prof. Meera", "meera@amrita.edu", listOf("amrita.edu")))
-        assertFalse(filter.isChosen("College memes", null, listOf("CSE B")))
+        assertTrue(filter.isChosen("CSE-B class 2026", null, listOf("CSE-B class 2026"), isEmail = false))
+        assertFalse(filter.isChosen("CSE-B class 2026", null, listOf("CSE B"), isEmail = false))
+        assertTrue(filter.isChosen("Prof. Meera", "meera@amrita.edu", listOf("amrita.edu"), isEmail = true))
+        assertTrue(filter.isChosen("Prof. Meera", null, listOf("Meera"), isEmail = true))
+        assertFalse(filter.isChosen("College memes", null, listOf("CSE B"), isEmail = false))
     }
 }

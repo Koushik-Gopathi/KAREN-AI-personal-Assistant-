@@ -41,7 +41,7 @@ class HttpTriageBrain implements TriageBrain {
   HttpTriageBrain(this.cfg, this.client);
 
   @override
-  Future<TriageReply> complete(BrainRoute route,
+  Future<TriageReply> complete(TriageRoute route,
       {required String system, required String user, required int maxTokens}) async {
     if (route.model.endsWith(':free')) throw BrainUnavailable('free models never see message text');
     final key = cfg.keyFor(route.provider);
@@ -72,6 +72,8 @@ class HttpTriageBrain implements TriageBrain {
                 },
                 // Message text only goes to OpenRouter providers that keep nothing.
                 if (!onGroq) 'provider': {'zdr': true, 'data_collection': 'deny'},
+                // OpenRouter then says what the call cost (in dollars), for the daily cap.
+                if (!onGroq) 'usage': {'include': true},
               }))
           .timeout(const Duration(seconds: 30));
     } on TimeoutException {
@@ -90,6 +92,7 @@ class HttpTriageBrain implements TriageBrain {
         // without usage figures, count the worst case so the daily cap still holds
         inputTokens: (usage['prompt_tokens'] as num?)?.toInt() ?? (system.length + user.length) ~/ 3,
         outputTokens: (usage['completion_tokens'] as num?)?.toInt() ?? maxTokens,
+        cost: usage['cost'] is num ? (usage['cost'] as num).toDouble() * rupeesPerDollar : null,
       );
     } catch (_) {
       throw BrainUnavailable('${route.provider} sent an answer Karen could not read');

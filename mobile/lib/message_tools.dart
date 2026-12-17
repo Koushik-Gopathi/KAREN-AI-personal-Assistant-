@@ -1,6 +1,8 @@
 // Brain tools for Chosen chats and email senders (specs 3 and 4, see GLOSSARY.md). The user says which
 // chats, people and email senders Karen may read; everything goes through [MessageSource].
 import 'messages.dart';
+import 'planner_tools.dart';
+import 'store.dart';
 
 Map<String, dynamic> _tool(String name, String description,
         [Map<String, dynamic> props = const {}, List<String> required = const []]) =>
@@ -21,30 +23,39 @@ class MessageTools {
 
   static final tools = [
     _tool(
-        'watch_chat',
+        'choose_chat',
         "Let Karen read a WhatsApp chat or person, or emails from a sender or domain ('watch the CSE-B class "
             "group', 'watch emails from amrita.edu'). If it returns choose, ask which one; if it returns "
             'needs_confirmation, read will_do out and call again with confirmed true only after a yes.',
         {
           'who': _str("the chat, person, email sender or domain, in the user's words"),
-          'confirmed': {'type': 'boolean', 'description': 'true only after the user agreed to the read-back'},
+          'confirmed': _confirmed,
         },
         ['who']),
-    _tool('stop_watching', "Stop reading a chat, person or email sender ('stop watching College memes').",
-        {'who': _str("which one, in the user's words")}, ['who']),
-    _tool('watched_chats', "The chats, people and email senders Karen reads ('which chats are you watching?')."),
+    _tool(
+        'unchoose_chat',
+        "Stop reading a chat, person or email sender and delete what was kept from it ('stop watching College "
+            "memes'). Read will_do out first.",
+        {'who': _str("which one, in the user's words"), 'confirmed': _confirmed},
+        ['who']),
+    _tool('chosen_chats', "The chats, people and email senders Karen reads ('which chats are you watching?')."),
+    _tool('set_my_names', "The names the user goes by, so Karen notices when a chosen group mentions them ('my name "
+        "is Koushik', 'in groups they call me KG').", {'names': _str('comma-separated, e.g. "Koushik, KG"')}, ['names']),
     _tool('forget_messages',
         "Delete every message Karen kept from chats and email ('forget my messages'). Read will_do out first.", {
-      'confirmed': {'type': 'boolean', 'description': 'true only after the user agreed to the read-back'},
+      'confirmed': _confirmed,
     }),
   ];
+
+  static const _confirmed = {'type': 'boolean', 'description': 'true only after the user agreed to the read-back'};
 
   static final names = {for (final t in tools) t['function']['name'] as String};
 
   static String status(String name) => switch (name) {
-        'watch_chat' => 'choosing the chat',
-        'stop_watching' => 'stopping that chat',
-        'watched_chats' => 'checking which chats I read',
+        'choose_chat' => 'choosing the chat',
+        'unchoose_chat' => 'stopping that chat',
+        'chosen_chats' => 'checking which chats I read',
+        'set_my_names' => 'noting your name',
         'forget_messages' => 'forgetting your messages',
         _ => name.replaceAll('_', ' '),
       };
@@ -53,7 +64,7 @@ class MessageTools {
     String arg(String k) => '${args[k] ?? ''}'.trim();
     bool flag(String k) => args[k] == true || arg(k) == 'true';
     switch (name) {
-      case 'watch_chat':
+      case 'choose_chat':
         final who = arg('who');
         if (who.isEmpty) return {'error': 'say which chat, person or email sender to watch'};
         // An email address or domain is taken as said: the listener matches senders against it.
@@ -61,7 +72,7 @@ class MessageTools {
         final seen = await source.chatsSeen();
         final (found, sure) = _find(who, seen);
         if (found.length > 1 || (found.isNotEmpty && !sure)) {
-          return {'choose': found, 'instruction': 'Ask the user which one they mean, then call watch_chat with that name.'};
+          return {'choose': found, 'instruction': 'Ask the user which one they mean, then call choose_chat with that name.'};
         }
         if (found.isEmpty && !flag('confirmed')) {
           return {
@@ -70,17 +81,28 @@ class MessageTools {
           };
         }
         return _watch(found.isEmpty ? who : found.single);
-      case 'stop_watching':
+      case 'unchoose_chat':
         final chosen = await source.chosenChats();
         final (found, sure) = _find(arg('who'), chosen);
         if (found.isEmpty) return {'error': "not watching anything like \"${arg('who')}\"", 'watching': chosen};
         if (found.length > 1 || !sure) {
-          return {'choose': found, 'instruction': 'Ask the user which one they mean, then call stop_watching with that name.'};
+          return {'choose': found, 'instruction': 'Ask the user which one they mean, then call unchoose_chat with that name.'};
+        }
+        if (!flag('confirmed')) {
+          return {
+            'needs_confirmation': true,
+            'will_do': "I'll stop reading ${found.single} and delete the messages I kept from it. Okay?",
+          };
         }
         await source.setChosenChats([...chosen]..remove(found.single));
         return {'stopped': found.single};
-      case 'watched_chats':
+      case 'chosen_chats':
         return {'watching': await source.chosenChats()};
+      case 'set_my_names':
+        final names = arg('names').split(RegExp(r'\s*(?:,|\band\b|\bor\b)\s*')).where((n) => n.isNotEmpty).toList();
+        if (names.isEmpty) return {'error': 'say the name the user goes by'};
+        await source.setUserNames(names);
+        return {'noted': names};
       case 'forget_messages':
         if (!flag('confirmed')) {
           return {
@@ -90,6 +112,8 @@ class MessageTools {
           };
         }
         await source.forgetMessages();
+        Store.instance.planner.forgetReplies(); // each reply Offer holds a message too
+        await PlannerTools.saveAndShowCount();
         return {'done': "Done. I've deleted every message I kept."};
       default:
         return {'error': 'unknown tool $name'};

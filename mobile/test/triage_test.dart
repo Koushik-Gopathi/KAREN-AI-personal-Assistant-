@@ -24,24 +24,27 @@ class FakeSource implements MessageSource {
   Future<void> forgetMessages() async {}
   @override
   Future<ReplyOutcome> sendReply(String replyKey, String text) async => const ReplyOutcome(sent: true);
+  @override
+  Future<void> setUserNames(List<String> names) async {}
 }
 
 /// A Brain that answers from a script: per provider, a reply (JSON text) or null for "unavailable".
 class FakeBrain implements TriageBrain {
   final Map<String, String? Function(List<Map<String, dynamic>> sent)> answers;
-  final calls = <(BrainRoute, String)>[]; // route and user prompt of every call made
-  FakeBrain(this.answers);
+  final calls = <(TriageRoute, String)>[]; // route and user prompt of every call made
+  final double? cost; // rupees, when the Brain says what a call cost
+  FakeBrain(this.answers, {this.cost});
 
   /// The messages in a call's prompt.
   static List<Map<String, dynamic>> sentIn(String user) =>
       (jsonDecode(user)['messages'] as List).cast<Map<String, dynamic>>();
 
   @override
-  Future<TriageReply> complete(BrainRoute route, {required String system, required String user, required int maxTokens}) async {
+  Future<TriageReply> complete(TriageRoute route, {required String system, required String user, required int maxTokens}) async {
     calls.add((route, user));
     final reply = answers[route.provider]?.call(sentIn(user));
     if (reply == null) throw const BrainUnavailable('busy');
-    return TriageReply(reply, inputTokens: 2000, outputTokens: 500);
+    return TriageReply(reply, inputTokens: 2000, outputTokens: 500, cost: cost);
   }
 }
 
@@ -180,6 +183,16 @@ void main() {
       expect(state.spendDay, '2026-12-15');
     });
 
+    test('when the Brain says what a call really cost, that is counted instead of the assumed price', () async {
+      final brain = FakeBrain({'groq': (_) => null, 'openrouter': (_) => items([dbms])}, cost: 0.25);
+      final state = TriageState();
+
+      await checkMessages(
+          source: FakeSource([msg(1, 'DBMS exam on 20 Dec')]), brain: brain, planner: Planner(), state: state, now: tue);
+
+      expect(state.spentToday, closeTo(0.25, 1e-9));
+    });
+
     test('Karen never sends message text to free OpenRouter models', () {
       expect(triageRoutes.first.provider, 'groq');
       expect(triageRoutes.where((r) => r.provider == 'openrouter').map((r) => r.model), ['anthropic/claude-haiku-5.5']);
@@ -294,5 +307,68 @@ void main() {
     expect([for (final (_, user) in brain.calls) FakeBrain.sentIn(user).length], [20, 5]);
     expect(result.sentToBrain, 25);
     expect(state.lastCheckedId, 25);
+  });
+
+  test('message checks drop what the phone drops: codes, bank and UPI alerts, card numbers, passwords', () {
+    // The same examples as MessageFilterTest.kt: the two lists of rules must agree.
+    const dropped = [
+      'Your OTP for login is 482913. Do not share it.',
+      '482913 is your verification code',
+      'Use code 7731 to sign in',
+      'Rs.2,500.00 debited from A/c XX1234 on 12-Dec. Avl Bal Rs.10,000',
+      'You have received Rs 500 via UPI from ravi@okaxis',
+      'INR 1,200 credited to your account',
+      'the wifi password is hostel@123',
+      r'try this one: Xy7$kq!29',
+      'my pin is 4321',
+      'key sk_live_9a8b7c6d5e4f3g2h1i0j',
+      'card 4111 1111 1111 1111 exp 12/29',
+      'use 5500-0000-0000-0004 for the fee',
+      'number is 4111111111111111',
+    ];
+    const kept = [
+      'Assignment-3 due 19/12/2026',
+      'Exam on 12 Dec, room 304',
+      'Lab record submission by 5pm',
+      'Fee last date is 20 Dec',
+      'Pay the semester fee of Rs 45,000 by 20 Dec through net banking',
+      'Call me at 10',
+      'Call me on +91 98765 43210 before the exam on 20 Dec',
+    ];
+
+    expect([for (final t in dropped) if (!MessageFilter.sensitive(msg(1, t))) t], isEmpty);
+    expect([for (final t in kept) if (MessageFilter.sensitive(msg(1, t))) t], isEmpty);
+  });
+
+  test("an email whose preview looks cut off makes Karen say she only sees the preview", () async {
+    final source = FakeSource([
+      msg(1, 'Assignment 3 due 19 Dec. Submit the report on the portal and bring the printed copy to the…',
+          app: 'gmail', chat: 'Prof. Meera', sender: 'Prof. Meera', group: false),
+      msg(2, 'DBMS exam on 20 Dec, syllabus units 1-3'),
+    ]);
+    final brain = FakeBrain({
+      'groq': (_) => items([
+            {'id': 1, 'kind': 'deadline', 'title': 'Assignment 3', 'deadline_kind': 'assignment', 'subject': '',
+             'due': '2026-12-19', 'deadline': '', 'draft': ''},
+            ignore(2),
+          ]),
+    });
+
+    final result = await checkMessages(source: source, brain: brain, planner: Planner(), state: TriageState(), now: tue);
+
+    expect(result.previewNote, contains('I only see the preview'));
+    expect(result.previewNote, contains('Prof. Meera'));
+  });
+
+  test('a whole email, and any WhatsApp message, needs no preview note', () async {
+    final source = FakeSource([
+      msg(1, 'Assignment 3 due 19 Dec.', app: 'gmail', chat: 'Prof. Meera', sender: 'Prof. Meera', group: false),
+      msg(2, 'DBMS exam on 20 Dec, units 1-3...'),
+    ]);
+    final brain = FakeBrain({'groq': (sent) => items([for (final m in sent) ignore(m['id'] as int)])});
+
+    final result = await checkMessages(source: source, brain: brain, planner: Planner(), state: TriageState(), now: tue);
+
+    expect(result.previewNote, isNull);
   });
 }
