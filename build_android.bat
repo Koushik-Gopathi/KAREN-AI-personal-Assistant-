@@ -1,5 +1,5 @@
 @echo off
-rem Builds the Karen Android app: mobile\build\app\outputs\flutter-apk\app-release.apk
+rem Builds the Karen Android app as Karen-phone.apk (64-bit phones)
 rem Avast's HTTPS scanning breaks Gradle downloads, so Java uses a copy of its
 rem certificate list with the Avast root added (.anvi\java-truststore).
 rem If the build fails with "Path does not chain with any of the trust anchors",
@@ -12,8 +12,9 @@ if exist "%~dp0.anvi\java-truststore" set "JAVA_TOOL_OPTIONS=-Djavax.net.ssl.tru
 rem A Gradle daemon started without this truststore would be reused and fail
 rem again, so stop any running daemons first.
 call android\gradlew.bat -p android --stop >nul 2>&1
-call flutter build apk --release
+rem 64-bit phones only (arm64): about a third of the size. Its version code is 2000 + the build number.
+call flutter build apk --release --split-per-abi --target-platform android-arm64
 if errorlevel 1 exit /b 1
-copy /y "build\app\outputs\flutter-apk\app-release.apk" "%~dp0Karen.apk" >nul
+copy /y "build\app\outputs\flutter-apk\app-arm64-v8a-release.apk" "%~dp0Karen-phone.apk" >nul
 echo.
-echo Built: %~dp0Karen.apk
+echo Built: %~dp0Karen-phone.apk
