@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older. Karen's state file (memories, chat history, Deadlines, reply Offers holding
+     message text) and the settings file holding the API keys never go to Google backup. Saved messages
+     are already in noBackupFilesDir. Keep in step with data_extraction_rules.xml. -->
+<full-backup-content>
+    <exclude domain="root" path="app_flutter/karen_state.json" />
+    <exclude domain="root" path="app_flutter/karen_state.json.tmp" />
+    <exclude domain="sharedpref" path="FlutterSharedPreferences.xml" />
+</full-backup-content>

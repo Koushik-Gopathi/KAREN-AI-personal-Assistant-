@@ -51,7 +51,8 @@ data class Capture(val kept: List<KeptMessage>, val chatSeen: String?)
  */
 class MessageFilter(private val clock: () -> Long) {
 
-    fun capture(notification: PostedNotification, chosen: List<String>): Capture {
+    /** [userNames] are names the user told Karen by voice, added to the ones the notification shows. */
+    fun capture(notification: PostedNotification, chosen: List<String>, userNames: List<String> = emptyList()): Capture {
         val app = APPS[notification.pkg]
         val chat = notification.chat?.trim().orEmpty()
         if (app == null || chat.isEmpty() || notification.isGroupSummary || notification.isOngoing) {
@@ -63,7 +64,7 @@ class MessageFilter(private val clock: () -> Long) {
         for (m in notification.messages) {
             val sender = m.sender?.trim()
             if (sender.isNullOrEmpty() || m.text.isBlank() || m.postedAt < cutoff) continue
-            if (!isChosen(chat, m.senderAddress, chosen)) continue
+            if (!isChosen(chat, m.senderAddress, chosen, isEmail)) continue
             if (SensitiveText.matches(m.text)) continue
             val key = keyOf(app, chat, sender, m.postedAt, m.text)
             kept.getOrPut(key) {
@@ -76,7 +77,7 @@ class MessageFilter(private val clock: () -> Long) {
                     text = m.text,
                     postedAt = m.postedAt,
                     isGroup = !isEmail && notification.isGroup,
-                    mentionsUser = !isEmail && mentions(m.text, notification.userNames),
+                    mentionsUser = !isEmail && mentions(m.text, notification.userNames, userNames),
                     replyKey = if (isEmail) null else notification.replyKey,
                 )
             }
@@ -84,16 +85,22 @@ class MessageFilter(private val clock: () -> Long) {
         return Capture(kept.values.toList(), chat)
     }
 
-    /** Whether a chat (or email sender) is covered by the chosen list. */
-    fun isChosen(chat: String, senderAddress: String?, chosen: List<String>): Boolean =
-        chosen.any { ChatName.matches(it, chat, senderAddress) }
+    /** Whether a chat (or, with [isEmail], an email sender) is covered by the chosen list. */
+    fun isChosen(chat: String, senderAddress: String?, chosen: List<String>, isEmail: Boolean): Boolean =
+        chosen.any { ChatName.matches(it, chat, senderAddress, isEmail) }
 
     /** Saved messages posted before this are deleted. */
     fun retentionCutoff(): Long = clock() - RETENTION_MS
 
-    private fun mentions(text: String, userNames: List<String>): Boolean {
+    /**
+     * Whether [text] names the user. Short words from the notification's names are skipped as noise, but a
+     * name the user said themselves (like "KG") counts from two letters.
+     */
+    private fun mentions(text: String, shownNames: List<String>, toldNames: List<String>): Boolean {
         val words = ChatName.words(text)
-        return userNames.flatMap { ChatName.words(it) }.filter { it.length >= 3 }.any { it in words }
+        val names = shownNames.flatMap { ChatName.words(it) }.filter { it.length >= 3 } +
+            toldNames.flatMap { ChatName.words(it) }.filter { it.length >= 2 }
+        return names.any { it in words }
     }
 
     private fun keyOf(app: String, chat: String, sender: String, postedAt: Long, text: String): String {
@@ -116,7 +123,12 @@ class MessageFilter(private val clock: () -> Long) {
     }
 }
 
-/** Matching a name the user said against a real chat name or email sender. */
+/**
+ * Matching a Chosen chat against a real chat name or email sender. A WhatsApp chat must have the same
+ * name, ignoring case, spaces and punctuation (`choose_chat` already resolves what the user said to the
+ * exact name seen), so "Amma" never also keeps "Amma's family". An email sender matches by address, by
+ * domain, or by a run of whole words of the sender's name.
+ */
 internal object ChatName {
     private val DOMAIN = Regex("^@?[a-z0-9-]+(\\.[a-z0-9-]+)+$")
     private val ADDRESS = Regex("[a-z0-9._%+-]+@([a-z0-9-]+(\\.[a-z0-9-]+)+)")
@@ -124,9 +136,10 @@ internal object ChatName {
     /** Lowercase words, split on anything that isn't a letter or digit. */
     fun words(s: String): List<String> = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
 
-    fun matches(chosen: String, chat: String, senderAddress: String?): Boolean {
+    fun matches(chosen: String, chat: String, senderAddress: String?, isEmail: Boolean): Boolean {
         val entry = chosen.trim().lowercase()
         if (entry.isEmpty()) return false
+        if (!isEmail) return words(entry).joinToString("").let { it.isNotEmpty() && it == words(chat).joinToString("") }
         val addresses = (listOfNotNull(senderAddress) + chat).flatMap { a ->
             ADDRESS.findAll(a.lowercase()).map { it.value }.toList()
         }
@@ -154,7 +167,11 @@ internal object ChatName {
     }
 }
 
-/** One-time codes, bank and UPI alerts, and anything that looks like a password or key. */
+/**
+ * One-time codes, bank and UPI alerts, card numbers, and anything that looks like a password or key.
+ * Dart's `MessageFilter.sensitive` (lib/triage.dart) applies the same rules again before any Brain call:
+ * change both together, and keep the examples in MessageFilterTest.kt and test/triage_test.dart the same.
+ */
 internal object SensitiveText {
     private val PATTERNS = listOf(
         // one-time codes
@@ -166,6 +183,8 @@ internal object SensitiveText {
         Regex("\\b(upi|a/c|acct|ifsc|neft|imps|rtgs|avl\\.? bal|available balance|card ending|cvv)\\b"),
         Regex("\\b(debited|credited)\\b"),
         Regex("(\\brs\\.?|\\binr\\b|₹)\\s?\\d[\\d,]*(\\.\\d+)?\\b.*\\b(paid|received|spent|transferred|sent)\\b"),
+        // card numbers: 13 to 19 digits, maybe grouped with spaces or dashes
+        Regex("\\b(\\d[ -]?){12,18}\\d\\b"),
         // passwords and PINs
         Regex("\\b(password|passwd|pwd|pin is|pin:|pin -)"),
     )

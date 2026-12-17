@@ -413,6 +413,7 @@ class PhoneSkills {
     ];
     out['offers_waiting'] = planner.waiting().length;
     if (check?.say != null) out['messages_note'] = check!.say;
+    if (check?.previewNote != null) out['preview_note'] = check!.previewNote;
     out['how_to_answer'] = 'A warm spoken briefing under 90 words: greeting, weather, 2-3 headlines, today\'s '
         'events, Deadlines due soon (exams first), and how many Offers are waiting (say "ask me what I can do for '
         'you"; don\'t read them out here).';

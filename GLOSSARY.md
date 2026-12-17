@@ -33,8 +33,12 @@ Karen's spoken summary of the day, which also carries any **Offers** that aren't
 _Avoid_: digest, daily summary
 
 **Chosen chat**:
-A WhatsApp chat or person the user has told Karen, by voice, that she may read. Messages from any other chat are never read.
+A WhatsApp chat or person, or an email sender or domain, that the user has told Karen, by voice, that she may read. Messages from anything else are never read. The user may say "watch ...".
 _Avoid_: allow-list, watched chat (a **Watcher** is something else), whitelist
+
+**Saved message**:
+A message or email notification from a **Chosen chat** that Karen keeps on the phone for 7 days, or until the user says "forget my messages".
+_Avoid_: captured message, stored notification, inbox
 
 ### The user's work
 

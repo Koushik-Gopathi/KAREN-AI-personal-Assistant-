@@ -1,5 +1,7 @@
 // Brain tools for Offers and Deadlines (specs 1 and 2). The Brain understands what the user says;
 // the Planner decides what happens; this file carries out the Planner's effects on the phone.
+import 'package:flutter/services.dart';
+
 import 'background.dart';
 import 'message_tools.dart';
 import 'phone_skills.dart';
@@ -24,6 +26,13 @@ class PlannerTools {
   /// The Brain that checks saved messages (specs 3 and 4); set at app start, and by tests to a fake.
   /// Without one, messages are not checked.
   static triage.TriageBrain? triageBrain;
+
+  /// When a group reply can't be sent from its notification: put [text] on the clipboard and open
+  /// WhatsApp. Tests swap in a fake.
+  static Future<void> Function(String text) copyAndOpenWhatsApp = (text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    await PhoneSkills.openApp('whatsapp');
+  };
 
   static final tools = [
     _tool('offers_waiting',
@@ -98,6 +107,7 @@ class PlannerTools {
           'offers': [for (final o in w) _offerForBrain(o, now)],
           if (w.isEmpty) 'say': 'Nothing waiting right now.',
           if (check?.say != null) 'messages_note': check!.say,
+          if (check?.previewNote != null) 'preview_note': check!.previewNote,
         };
       case 'answer_offer':
         final id = number('id');
@@ -105,13 +115,13 @@ class PlannerTools {
           result = {'error': 'no waiting Offer with that id; call offers_waiting'};
           break;
         }
-        final who = planner.offers.firstWhere((o) => o.id == id).who;
+        final offer = planner.offers.firstWhere((o) => o.id == id);
         final a = planner.answer(id, arg('decision'),
             onlyDaysBefore: number('only_days_before'),
             draft: arg('draft').isEmpty ? null : arg('draft'),
             confirmed: flag('confirmed'),
             now: now);
-        result = await _carryOut(a, who: who);
+        result = await _carryOut(a, about: offer);
         final next = planner.waiting().where((o) => o.id != id).firstOrNull;
         if (!a.needsConfirmation) result['next'] = next == null ? "That's everything for now." : _offerForBrain(next, now);
       case 'add_deadline':
@@ -189,7 +199,8 @@ class PlannerTools {
     for (final r in result.replies) {
       // With no reply key the notification is already gone: sending will offer to open the chat instead.
       store.planner.addReplyOffer(
-          who: r.message.sender, message: r.message.text, draft: r.draft, replyKey: r.message.replyKey ?? '');
+          who: r.message.sender, message: r.message.text, draft: r.draft, replyKey: r.message.replyKey ?? '',
+          postedAt: r.message.postedAt, chat: r.message.chat, isGroup: r.message.isGroup);
     }
     await saveAndShowCount();
     return result;
@@ -214,9 +225,9 @@ class PlannerTools {
   static Map<String, dynamic> _offerForBrain(Offer o, DateTime now) =>
       {'id': o.id, 'say': Store.instance.planner.say(o, now)};
 
-  /// Does the Planner's effects (calendar changes, a reply to [who]) and reports the outcome in the
-  /// Brain's usual shape.
-  static Future<Map<String, dynamic>> _carryOut(Answer a, {String who = ''}) async {
+  /// Does the Planner's effects (calendar changes, the reply for the Offer it is [about]) and reports the
+  /// outcome in the Brain's usual shape.
+  static Future<Map<String, dynamic>> _carryOut(Answer a, {Offer? about}) async {
     if (a.needsConfirmation) return {'needs_confirmation': true, 'will_do': a.say};
     var failed = 0;
     Map<String, dynamic>? notSent;
@@ -233,13 +244,25 @@ class PlannerTools {
           if (!await PhoneSkills.deleteEventByKey(eventKey)) failed++;
         case SendReply(:final replyKey, :final text):
           if (!await _sendReply(replyKey, text)) {
-            notSent = {
-              'not_sent': "The reply couldn't be sent from the notification (it was cleared).",
-              'offer_instead': "Offer to open $who's WhatsApp chat with the text filled in; on a yes call "
-                  'whatsapp_message with this number and message.',
-              'number': who,
-              'message': text,
-            };
+            const why = "The reply couldn't be sent from the notification (it was cleared).";
+            final who = about?.who ?? '';
+            if (about?.isGroup ?? false) {
+              // Not a chat with the sender: the user was asked in the group, so the reply belongs there.
+              await copyAndOpenWhatsApp(text);
+              notSent = {
+                'not_sent': why,
+                'did_instead': 'I copied the reply and opened WhatsApp: tell the user to open ${about!.source} and paste it.',
+                'message': text,
+              };
+            } else {
+              notSent = {
+                'not_sent': why,
+                'offer_instead': "Offer to open $who's WhatsApp chat with the text filled in; on a yes call "
+                    'whatsapp_message with this number and message.',
+                'number': who,
+                'message': text,
+              };
+            }
           }
       }
     }

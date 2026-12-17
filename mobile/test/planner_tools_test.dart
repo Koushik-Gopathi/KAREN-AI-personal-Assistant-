@@ -35,6 +35,8 @@ class FakePhone implements MessageSource {
     sent.add((replyKey, text));
     return const ReplyOutcome(sent: true);
   }
+  @override
+  Future<void> setUserNames(List<String> names) async {}
 }
 
 /// A triage Brain that answers every message it is sent with the item [answer] gives for it.
@@ -44,7 +46,7 @@ class FakeTriageBrain implements TriageBrain {
   FakeTriageBrain(this.answer);
 
   @override
-  Future<TriageReply> complete(BrainRoute route, {required String system, required String user, required int maxTokens}) async {
+  Future<TriageReply> complete(TriageRoute route, {required String system, required String user, required int maxTokens}) async {
     calls++;
     final messages = (jsonDecode(user)['messages'] as List).cast<Map<String, dynamic>>();
     return TriageReply(jsonEncode({'items': [for (final m in messages) answer(m)]}), inputTokens: 500, outputTokens: 100);
@@ -57,6 +59,7 @@ Map<String, Object?> item(int id, String kind,
      'draft': draft};
 
 late FakePhone phone;
+late List<String> copiedAndOpened; // replies put on the clipboard with WhatsApp opened
 
 SavedMessage arjunAsks(int id, String text) => SavedMessage(
     id: id, app: 'whatsapp', chat: 'Arjun', sender: 'Arjun', text: text, postedAt: tue, replyKey: 'arjun-key');
@@ -67,10 +70,12 @@ void main() {
     Store.instance.planner = Planner();
     Store.instance.triage = TriageState();
     MessageTools.source = phone = FakePhone();
+    copiedAndOpened = [];
+    PlannerTools.copyAndOpenWhatsApp = (text) async => copiedAndOpened.add(text);
     PlannerTools.triageBrain = FakeTriageBrain((m) => item(m['id'] as int, 'ignore'));
   });
 
-  test("'anything for me?' checks new messages first, so a Deadline from a watched chat is offered", () async {
+  test("'anything for me?' checks new messages first, so a Deadline from a Chosen chat is offered", () async {
     phone.kept.add(SavedMessage(
         id: 7, app: 'whatsapp', chat: 'CSE-B class 2026', sender: 'Ravi', text: 'DBMS exam on 20 Dec at 9:30',
         postedAt: tue, isGroup: true));
@@ -111,6 +116,37 @@ void main() {
     expect(result['done'], isNull, reason: 'nothing was sent, so Karen must not say it was');
     expect(result['offer_instead'], contains('whatsapp_message'));
     expect((result['number'], result['message']), ('Arjun', "Yes, I'll be there."));
+  });
+
+  test("when a group's notification was cleared, the reply is copied and WhatsApp opened, never a chat with the sender",
+      () async {
+    phone.kept.add(SavedMessage(
+        id: 5, app: 'whatsapp', chat: 'CSE-B class 2026', sender: 'Priya', text: '@Koushik can you bring the charger?',
+        postedAt: tue, isGroup: true, mentionsUser: true, replyKey: 'group-key'));
+    phone.replyGone = true;
+    PlannerTools.triageBrain = FakeTriageBrain((m) => item(m['id'] as int, 'reply', draft: 'Sure, I will.'));
+    final offers = await PlannerTools.run('offers_waiting', {}, at: tue);
+
+    final result = await PlannerTools.run('answer_offer', {'id': offers['offers'][0]['id'], 'decision': 'yes'}, at: tue);
+
+    expect(phone.sent, isEmpty);
+    expect(copiedAndOpened, ['Sure, I will.']);
+    expect('$result', isNot(contains('whatsapp_message')));
+    expect(result['number'], isNull);
+    expect(result['not_sent'], isNotNull);
+    expect(result['did_instead'], allOf(contains('copied'), contains('CSE-B class 2026')));
+  });
+
+  test("an email whose preview looks cut off is mentioned when the user asks 'anything for me?'", () async {
+    phone.kept.add(SavedMessage(
+        id: 8, app: 'outlook', chat: 'Prof. Meera', sender: 'Prof. Meera',
+        text: 'Assignment 3 due 19 Dec. Submit the report on the portal and bring the printed copy to the…', postedAt: tue));
+    PlannerTools.triageBrain = FakeTriageBrain((m) =>
+        item(m['id'] as int, 'deadline', title: 'Assignment 3', deadlineKind: 'assignment', due: '2026-12-19'));
+
+    final result = await PlannerTools.run('offers_waiting', {}, at: tue);
+
+    expect(result['preview_note'], contains('I only see the preview'));
   });
 
   test('a reply with no reply key is never sent, and the chat is offered instead', () async {

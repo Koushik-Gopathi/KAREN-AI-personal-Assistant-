@@ -73,6 +73,9 @@ abstract class MessageSource {
 
   /// Replies through the notification's reply action, while it still exists.
   Future<ReplyOutcome> sendReply(String replyKey, String text);
+
+  /// The names the user goes by, for noticing when a Chosen group mentions them.
+  Future<void> setUserNames(List<String> names);
 }
 
 /// [MessageSource] over the `karen/messages` channel to the Kotlin listener.
@@ -103,4 +106,7 @@ class ChannelMessageSource implements MessageSource {
     final r = await _channel.invokeMapMethod<String, Object?>('sendReply', {'replyKey': replyKey, 'text': text}) ?? {};
     return ReplyOutcome(sent: r['sent'] == true, error: r['error'] == null ? null : '${r['error']}');
   }
+
+  @override
+  Future<void> setUserNames(List<String> names) => _channel.invokeMethod('setUserNames', {'names': names});
 }
