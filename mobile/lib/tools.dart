@@ -8,6 +8,7 @@ import 'package:http/io_client.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'config.dart';
+import 'message_tools.dart';
 import 'phone_skills.dart';
 import 'planner_tools.dart';
 import 'vision.dart';
@@ -73,9 +74,10 @@ final phoneTools = [
       }),
   ...PhoneSkills.tools,
   ...PlannerTools.tools,
+  ...MessageTools.tools,
 ];
 
-String toolStatus(String name, Map args) => PlannerTools.names.contains(name) ? PlannerTools.status(name) : PhoneSkills.names.contains(name) ? PhoneSkills.status(name, args) : switch (name) {
+String toolStatus(String name, Map args) => PlannerTools.names.contains(name) ? PlannerTools.status(name) : MessageTools.names.contains(name) ? MessageTools.status(name) : PhoneSkills.names.contains(name) ? PhoneSkills.status(name, args) : switch (name) {
       'web_search' => 'searching: ${args['query'] ?? ''}',
       'get_news' => 'checking the news',
       'get_weather' => 'checking the weather',
@@ -138,6 +140,7 @@ class Tools {
           return await PhoneVision.look(cfg, client, arg('question'), arg('source'));
         default:
           if (PlannerTools.names.contains(name)) return await PlannerTools.run(name, args);
+          if (MessageTools.names.contains(name)) return await MessageTools.run(name, args);
           if (PhoneSkills.names.contains(name)) return await PhoneSkills.run(name, args);
           return await pc.call(name, args, userText, turn, lastReply);
       }

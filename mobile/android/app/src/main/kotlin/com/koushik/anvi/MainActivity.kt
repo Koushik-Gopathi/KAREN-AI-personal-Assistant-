@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.service.notification.NotificationListenerService
+import com.koushik.anvi.messages.KarenNotificationListener
+import com.koushik.anvi.messages.MessagesChannel
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -72,6 +74,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        MessagesChannel.attach(flutterEngine.dartExecutor.binaryMessenger, this)
         val shared = readShare(intent)
         if (reusedEngine && shared != null) {
             channel?.invokeMethod("shared", shared) // Karen is already running: hand it over now
@@ -88,7 +91,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun rebindNotificationListener(): Boolean = try {
-        val component = ComponentName(this, "notification.listener.service.NotificationListener")
+        val component = ComponentName(this, KarenNotificationListener::class.java)
         packageManager.setComponentEnabledSetting(
             component, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
         packageManager.setComponentEnabledSetting(

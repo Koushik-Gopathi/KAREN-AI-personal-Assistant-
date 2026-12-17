@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -11,8 +12,10 @@ import 'background.dart';
 import 'config.dart';
 import 'orb.dart';
 import 'phone_skills.dart';
+import 'planner_tools.dart';
 import 'screens.dart';
 import 'store.dart';
+import 'triage_brain.dart';
 import 'vision.dart';
 
 const bg = Color(0xFF080B14);
@@ -31,6 +34,10 @@ Future<void> main() async {
   await Store.instance.load();
   Store.instance.planner.tick(DateTime.now()); // Offers due by now, and forget old ones (specs 1 and 2)
   await Store.instance.save();
+  // Messages from Chosen chats are checked with Karen's own keys (Groq, then OpenRouter with zero
+  // retention), at start and whenever the user asks; in the background so the app opens at once.
+  PlannerTools.triageBrain = HttpTriageBrain(cfg, http.Client());
+  unawaited(PlannerTools.checkMessages(DateTime.now()));
   runApp(AnviApp(cfg: cfg));
 }
 

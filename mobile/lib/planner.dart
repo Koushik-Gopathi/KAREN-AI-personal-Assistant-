@@ -1,7 +1,7 @@
-/// Karen's Offers and Deadlines (specs 1 and 2, see GLOSSARY.md).
+/// Karen's Offers and Deadlines (specs 1 and 2) and reply Offers (spec 3), see GLOSSARY.md.
 ///
 /// Pure: no Flutter, plugins or network. The time is always passed in. Operations change the
-/// Planner and return [Effect]s (calendar events to add or delete) for the app to carry out.
+/// Planner and return [Effect]s (calendar events to add or delete, replies to send) for the app to carry out.
 library;
 
 class Deadline {
@@ -21,15 +21,25 @@ class Deadline {
 
 class Offer {
   final int id;
-  final String kind; // reminders | study plan | date change
-  final String deadlineId;
+  final String kind; // reminders | study plan | date change | reply
+  final String? deadlineId; // every kind but reply is about a Deadline
   List<DateTime> times; // Reminder times, for a Reminders Offer
   final DateTime? newDue; // for a date change
-  final String source; // who said so, for a date change
+  final String source; // who said so, for a date change; the chat it was asked in, for a reply
+  // For a reply: who asked, what they asked, what Karen would answer, and the app's key to reply with.
+  final String who;
+  final String message;
+  String draft;
+  final String replyKey;
+  final DateTime? postedAt; // when the message was posted; the Offer goes 7 days later, with the message
+  final bool isGroup; // asked in a group, so the reply can't fall back to a chat with the sender
+  String? readBack; // a changed draft that was read back, waiting for the user's yes
   String status = 'waiting'; // waiting | done | never | no longer needed
   DateTime? closedAt; // when it stopped waiting; forgotten a day later
 
-  Offer(this.id, this.kind, this.deadlineId, {this.times = const [], this.newDue, this.source = ''});
+  Offer(this.id, this.kind, this.deadlineId,
+      {this.times = const [], this.newDue, this.source = '', this.who = '', this.message = '', this.draft = '',
+       this.replyKey = '', this.postedAt, this.isGroup = false});
 }
 
 /// A calendar event Karen added for a Deadline: a Reminder or a study session.
@@ -73,6 +83,20 @@ class DeleteCalendarEvent extends Effect {
   int get hashCode => eventKey.hashCode;
   @override
   String toString() => 'DeleteCalendarEvent($eventKey)';
+}
+
+/// Send [text] as the reply to a message, through the notification the app knows by [replyKey].
+class SendReply extends Effect {
+  final String replyKey;
+  final String text;
+  const SendReply(this.replyKey, this.text);
+
+  @override
+  bool operator ==(Object other) => other is SendReply && other.replyKey == replyKey && other.text == text;
+  @override
+  int get hashCode => Object.hash(replyKey, text);
+  @override
+  String toString() => 'SendReply($replyKey: $text)';
 }
 
 /// The answer to "what's due?": Deadlines coming up soon, and how many more are further away.
@@ -135,7 +159,7 @@ class Planner {
     return d;
   }
 
-  Deadline? deadline(String id) => deadlines.where((d) => d.id == id).firstOrNull;
+  Deadline? deadline(String? id) => deadlines.where((d) => d.id == id).firstOrNull;
 
   /// The open Deadline the user means by [what] ("the OS lab record", "DBMS").
   Deadline? find(String what) => _match(what, deadlines.where((d) => !d.done));
@@ -251,6 +275,22 @@ class Planner {
     _offer(Offer(_nextId++, 'date change', deadlineId, newDue: newDue, source: source));
   }
 
+  /// Someone in a Chosen chat asked the user something: offer to send [draft] as the reply. Returns
+  /// the Offer, or null if the user said never to offer replies.
+  Offer? addReplyOffer({required String who, required String message, required String draft, required String replyKey,
+      required DateTime postedAt, String chat = '', bool isGroup = false}) {
+    final o = Offer(_nextId++, 'reply', null,
+        who: who, message: message, draft: draft, replyKey: replyKey, postedAt: postedAt, source: chat, isGroup: isGroup);
+    _offer(o);
+    return offers.contains(o) ? o : null;
+  }
+
+  /// "Forget my messages": every reply Offer goes too, since each holds a message.
+  void forgetReplies() => offers.removeWhere((o) => o.kind == 'reply');
+
+  /// Reply Offers are kept no longer than the messages they hold (7 days after posting).
+  static const replyKeptFor = Duration(days: 7);
+
   /// Default Reminder times by kind, leaving out times already past.
   static List<DateTime> reminderTimes(Deadline d, DateTime now) {
     final day = _day(d.due);
@@ -281,6 +321,7 @@ class Planner {
       _maybeStudyPlan(d, now);
     }
     _retire(waiting().where((o) {
+      if (o.deadlineId == null) return false; // a reply has no Deadline to pass
       final d = deadline(o.deadlineId);
       return d == null || d.done || d.due.isBefore(now);
     }), now);
@@ -288,13 +329,16 @@ class Planner {
       o.closedAt = now;
     }
     offers.removeWhere((o) => o.status != 'waiting' && now.difference(o.closedAt!).inMinutes >= 24 * 60);
+    // An Offer saved before postedAt was kept counts as expired.
+    offers.removeWhere((o) => o.kind == 'reply' && now.difference(o.postedAt ?? DateTime(2000)) >= replyKeptFor);
   }
 
-  /// The user's answer to an Offer: yes, later or never. A yes with a change ([onlyDaysBefore]) is read
-  /// back first and only carried out when the same answer comes again with [confirmed].
-  Answer answer(int offerId, String decision, {int? onlyDaysBefore, bool confirmed = false, required DateTime now}) {
+  /// The user's answer to an Offer: yes, later or never. A yes with a change ([onlyDaysBefore] for
+  /// Reminders, a new [draft] for a reply) is read back first and only carried out when the same answer
+  /// comes again with [confirmed].
+  Answer answer(int offerId, String decision,
+      {int? onlyDaysBefore, String? draft, bool confirmed = false, required DateTime now}) {
     final offer = offers.firstWhere((o) => o.id == offerId);
-    final d = deadline(offer.deadlineId)!;
     if (decision == 'later') return const Answer("Okay, I'll keep it for later.");
     if (decision == 'never') {
       _close(offer, 'never', now);
@@ -302,6 +346,19 @@ class Planner {
       if (!neverKinds.contains(offer.kind)) neverKinds.add(offer.kind);
       return Answer("Okay, I won't offer ${offer.kind} again.");
     }
+    if (offer.kind == 'reply') {
+      if (draft != null && draft != offer.draft) {
+        // Only the exact draft that was read back may be sent; anything else is read back first.
+        if (!confirmed || draft != offer.readBack) {
+          offer.readBack = draft;
+          return Answer("So I'll send ${offer.who}: '$draft'. Send it?", needsConfirmation: true);
+        }
+        offer.draft = draft;
+      }
+      _close(offer, 'done', now);
+      return Answer("Sent to ${offer.who}: '${offer.draft}'.", effects: [SendReply(offer.replyKey, offer.draft)]);
+    }
+    final d = deadline(offer.deadlineId)!;
     if (offer.kind == 'study plan') {
       _close(offer, 'done', now);
       final times = studyTimes(d, now);
@@ -334,6 +391,7 @@ class Planner {
 
   /// What Karen says to read an Offer out.
   String say(Offer o, DateTime now) {
+    if (o.kind == 'reply') return "${o.who} asked: '${o.message}'. I'd say: '${o.draft}'. Send it?";
     final d = deadline(o.deadlineId)!;
     switch (o.kind) {
       case 'reminders':
@@ -386,7 +444,9 @@ class Planner {
           for (final o in offers)
             {'id': o.id, 'kind': o.kind, 'deadline': o.deadlineId, 'times': [for (final t in o.times) t.toIso8601String()],
              'new_due': o.newDue?.toIso8601String(), 'source': o.source, 'status': o.status,
-             'closed_at': o.closedAt?.toIso8601String()},
+             'closed_at': o.closedAt?.toIso8601String(),
+             if (o.kind == 'reply') ...{'who': o.who, 'message': o.message, 'draft': o.draft, 'reply_key': o.replyKey,
+                 'posted_at': o.postedAt?.toIso8601String(), 'group': o.isGroup, 'read_back': o.readBack}},
         ],
         'calendar': [
           for (final c in calendar)
@@ -406,7 +466,10 @@ class Planner {
     }
     for (final m in json['offers'] as List? ?? []) {
       p.offers.add(Offer(m['id'], m['kind'], m['deadline'],
-          times: [for (final t in m['times'] as List) DateTime.parse(t)], newDue: date(m['new_due']), source: m['source'] ?? '')
+          times: [for (final t in m['times'] as List? ?? []) DateTime.parse(t)], newDue: date(m['new_due']),
+          source: m['source'] ?? '', who: m['who'] ?? '', message: m['message'] ?? '', draft: m['draft'] ?? '',
+          replyKey: m['reply_key'] ?? '', postedAt: date(m['posted_at']), isGroup: m['group'] == true)
+        ..readBack = m['read_back']
         ..status = m['status']
         ..closedAt = date(m['closed_at']));
     }
