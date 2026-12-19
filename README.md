@@ -37,7 +37,7 @@ Install the APK, open it, allow the microphone, and scan the setup code from the
 
 Everything happens **on the phone** unless you mention your laptop ("open WhatsApp" opens it on the phone; "open Chrome on my laptop" goes to the PC).
 
-**Settings** (⚙ on the home screen): name/wake word, voice, language (English, Telugu, Hindi, or same as you speak), speak replies, **listen in the background** (keeps listening while the app is in Recents or the screen is off, with a notification), permissions (microphone, contacts, calendar, notification access, unrestricted battery), memory and chat history.
+**Settings** (⚙ on the home screen): name/wake word, voice, language (English, Telugu, Hindi, or same as you speak), speak replies, **listen in the background** (off by default to save battery, or say "listen in the background"; keeps listening while the app is in Recents or the screen is off, with a notification), permissions (microphone, contacts, calendar, notification access, unrestricted battery), memory and chat history.
 
 ## Using it
 

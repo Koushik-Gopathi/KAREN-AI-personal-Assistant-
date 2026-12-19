@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection' show Queue;
 import 'dart:io' show SocketException;
 import 'dart:convert';
 import 'dart:math';
@@ -6,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:http/http.dart' as http;
 import 'package:record/record.dart';
 
@@ -28,14 +30,17 @@ class Deepgram {
   final http.Client client;
   Deepgram(this.cfg, this.client);
 
-  /// Retry a request a couple of times when the connection is slow or drops.
-  static Future<http.Response> _withRetry(Future<http.Response> Function() send) async {
+  /// Retry a request a couple of times when the connection is slow or drops, or the service is busy.
+  static Future<http.Response> _withRetry(Future<http.Response> Function() send, {int attempts = 3}) async {
     for (var attempt = 1;; attempt++) {
       try {
-        return await send();
+        final r = await send();
+        final busy = r.statusCode == 429 || r.statusCode >= 500;
+        if (!busy || attempt >= attempts) return r;
+        await Future.delayed(Duration(milliseconds: 800 * attempt));
       } on Exception catch (e) {
         final network = e is TimeoutException || e is SocketException || e is http.ClientException;
-        if (!network || attempt >= 3) {
+        if (!network || attempt >= attempts) {
           if (network) throw AnviError('The internet is slow right now. Please try again.');
           rethrow;
         }
@@ -98,8 +103,29 @@ class Deepgram {
     return '';
   }
 
-  /// MP3 bytes for [text]; Telugu/Hindi use Sarvam AI when a key is set (see [SayText] otherwise).
+  // A long reply asks for many sentences at once, and the voice service refuses too many together.
+  static const _atOnce = 2;
+  int _making = 0;
+  final _turns = Queue<Completer<void>>();
+
+  /// MP3 bytes for [text]; Telugu/Hindi use Sarvam AI, which needs a key.
   Future<Uint8List> speak(String text) async {
+    if (_making >= _atOnce) {
+      final turn = Completer<void>();
+      _turns.add(turn);
+      await turn.future; // handed over by the one that finished, so _making stays as it is
+    } else {
+      _making++;
+    }
+    try {
+      return await _speak(text);
+    } finally {
+      _turns.isEmpty ? _making-- : _turns.removeFirst().complete();
+    }
+  }
+
+  // Gives up sooner than listening does: the phone's own voice can take over (see [SpeechPlayer]).
+  Future<Uint8List> _speak(String text) async {
     final lang = indicLanguage(text);
     if (lang.isNotEmpty) {
       final r = await _withRetry(() => client
@@ -112,7 +138,7 @@ class Deepgram {
                 'speaker': 'priya',
                 'output_audio_codec': 'mp3',
               }))
-          .timeout(const Duration(seconds: 30)));
+          .timeout(const Duration(seconds: 12)), attempts: 2);
       if (r.statusCode != 200) throw AnviError('Telugu/Hindi voice failed (${r.statusCode})');
       return base64Decode((jsonDecode(r.body)['audios'] as List).first as String);
     }
@@ -120,7 +146,7 @@ class Deepgram {
         .post(Uri.https('api.deepgram.com', '/v1/speak', {'model': Store.instance.voice}),
             headers: {'Authorization': 'Token ${cfg.deepgramKey}', 'Content-Type': 'application/json'},
             body: jsonEncode({'text': cleanForSpeech(text)}))
-        .timeout(const Duration(seconds: 30)));
+        .timeout(const Duration(seconds: 12)), attempts: 2);
     if (r.statusCode != 200) throw AnviError('voice failed (${r.statusCode})');
     return r.bodyBytes;
   }
@@ -149,7 +175,7 @@ class Deepgram {
 /// file each time someone finishes speaking.
 class MicListener {
   static const _rate = 16000;
-  final _recorder = AudioRecorder();
+  late final _recorder = AudioRecorder();
   StreamSubscription<Uint8List>? _sub;
 
   /// Asleep: only short phrases matter ("Karen ..."), so takes are cut short.
@@ -289,85 +315,185 @@ class MicListener {
 }
 
 // ---------------------------------------------------------------------------
-// Speaker: plays reply clips back to back on the loudspeaker
+// Speaker: says reply clips back to back on the loudspeaker
 // ---------------------------------------------------------------------------
-/// Text for the phone's own text-to-speech voice (Telugu/Hindi without a Sarvam key).
-class SayText {
+/// A piece of a reply: its words, and the cloud voice's MP3 of them when there is one.
+class SpeechClip {
   final String text;
-  final String lang;
-  SayText(this.text, this.lang);
+  final Uint8List? audio;
+  const SpeechClip(this.text, [this.audio]);
 }
 
-class SpeechPlayer {
+/// The phone's two ways to make a sound: play a clip, or read text with its own voice.
+abstract class Speaker {
+  /// True when it played to the end, false when another app took the speaker part-way.
+  /// Throws when the clip never started.
+  Future<bool> play(Uint8List mp3);
+
+  /// Reads [text] with the phone's own voice; throws when it can't.
+  Future<void> say(String text);
+  Future<void> stop();
+
+  /// Quieter while checking whether the user is talking over Karen.
+  void duck(bool on);
+
+  /// The media volume is at zero, so nothing can be heard.
+  Future<bool> get silenced;
+}
+
+class PhoneSpeaker implements Speaker {
+  /// How long a clip may take to start, and how long it may stand still once started.
+  final Duration startWait, stallWait;
   final _player = AudioPlayer();
   final _tts = FlutterTts();
-  final _queue = <Object>[]; // Uint8List (MP3) or SayText
-  bool playing = false;
-  Completer<void>? _idle;
-  void Function()? onStart;
-  void Function(String)? onProblem;
+  Completer<bool>? _current;
 
-  SpeechPlayer() {
+  PhoneSpeaker({this.startWait = const Duration(seconds: 4), this.stallWait = const Duration(seconds: 10)}) {
     _player.setAudioContext(AudioContextConfig(
       route: AudioContextConfigRoute.speaker,
       focus: AudioContextConfigFocus.gain,
     ).build());
-    _player.onPlayerComplete.listen((_) => _next());
     _tts.awaitSpeakCompletion(true);
   }
 
-  /// Quieter while checking whether the user is talking over Karen.
+  /// When Android refuses the speaker, or another app takes it, the player neither plays, completes nor
+  /// fails. So the position is watched: without that, one refused clip silences every later reply.
+  @override
+  Future<bool> play(Uint8List mp3) async {
+    final done = _current = Completer<bool>();
+    void fail(Object e) => done.isCompleted ? null : done.completeError(e);
+    void finish(bool toTheEnd) => done.isCompleted ? null : done.complete(toTheEnd);
+    done.future.ignore(); // may fail while play() below is still being awaited
+    final ended = _player.onPlayerComplete.listen((_) => finish(true), onError: fail);
+    Timer? watch;
+    try {
+      await _player.play(BytesSource(mp3, mimeType: 'audio/mpeg')).timeout(startWait * 2);
+      var at = Duration.zero;
+      final still = Stopwatch()..start();
+      watch = Timer.periodic(startWait ~/ 8, (_) async {
+        final now = await _player.getCurrentPosition().catchError((_) => null) ?? Duration.zero;
+        if (now > at) {
+          at = now;
+          still.reset();
+        } else if (at == Duration.zero && still.elapsed >= startWait) {
+          fail(AnviError("the phone didn't let me use the speaker"));
+        } else if (at > Duration.zero && still.elapsed >= stallWait) {
+          finish(false);
+        }
+      });
+      return await done.future;
+    } catch (_) {
+      await _player.stop().catchError((_) {}); // or it may start late, over the phone's own voice
+      rethrow;
+    } finally {
+      watch?.cancel();
+      ended.cancel();
+    }
+  }
+
+  @override
+  Future<void> say(String text) async {
+    final lang = Deepgram.indicLanguage(text);
+    final available = await _tts.isLanguageAvailable(lang.isEmpty ? 'en-US' : lang).timeout(startWait * 2);
+    if (available != true && lang.isNotEmpty) {
+      throw AnviError('no ${lang.startsWith('te') ? 'Telugu' : 'Hindi'} voice installed on this phone');
+    }
+    if (available == true) await _tts.setLanguage(lang.isEmpty ? 'en-US' : lang);
+    // after an error the plugin never answers, so allow a slow reading speed and then move on
+    await _tts.speak(text).timeout(Duration(seconds: 10 + text.length ~/ 6));
+  }
+
+  @override
+  Future<void> stop() async {
+    final current = _current;
+    if (current != null && !current.isCompleted) current.complete(false);
+    await _player.stop();
+    await _tts.stop();
+  }
+
+  @override
   void duck(bool on) => _player.setVolume(on ? 0.3 : 1.0).catchError((_) {});
 
-  void add(Object clip) {
+  @override
+  Future<bool> get silenced async => await FlutterVolumeController.getVolume(stream: AudioStream.music) == 0;
+}
+
+/// Says clips in order. A clip the cloud voice or the player fails on is read by the phone's own voice,
+/// and what can't be said at all goes to [onProblem]: Karen never just shows a reply in silence.
+class SpeechPlayer {
+  final Speaker speaker;
+  final _queue = <SpeechClip>[];
+  bool playing = false;
+  int _run = 0; // stop() moves it on, which ends the loop that was speaking
+  Completer<void>? _idle;
+  void Function()? onStart;
+  void Function(String)? onProblem;
+
+  SpeechPlayer([Speaker? speaker]) : speaker = speaker ?? PhoneSpeaker();
+
+  void duck(bool on) => speaker.duck(on);
+
+  void add(SpeechClip clip) {
     _queue.add(clip);
-    if (!playing) _next();
+    if (!playing) _speakQueue();
   }
 
-  Future<void> _next() async {
-    if (_queue.isEmpty) {
-      playing = false;
-      _idle?.complete();
-      _idle = null;
-      return;
-    }
+  Future<void> _speakQueue() async {
     playing = true;
-    onStart?.call();
-    final item = _queue.removeAt(0);
-    if (item is SayText) {
-      try {
-        final available = await _tts.isLanguageAvailable(item.lang);
-        if (available == true) {
-          await _tts.setLanguage(item.lang);
-          await _tts.speak(item.text);
-        } else {
-          onProblem?.call('no ${item.lang.startsWith('te') ? 'Telugu' : 'Hindi'} voice installed on this phone');
-        }
-      } catch (_) {}
-      return _next();
+    final run = ++_run;
+    _warnIfSilenced();
+    while (_queue.isNotEmpty) {
+      onStart?.call();
+      final finished = await _speak(_queue.removeAt(0), run);
+      if (run != _run) return;
+      if (!finished) _queue.clear(); // a call or another app has the speaker: don't talk over it
     }
-    try {
-      await _player.play(BytesSource(item as Uint8List, mimeType: 'audio/mpeg'));
-      Diag.clipsPlayed++;
-    } catch (_) {
-      Diag.clipsFailed++;
-      _next();
-    }
+    playing = false;
+    _idle?.complete();
+    _idle = null;
   }
 
-  /// Completes when everything queued so far has finished playing.
+  Future<bool> _speak(SpeechClip clip, int run) async {
+    final audio = clip.audio;
+    if (audio != null) {
+      try {
+        final finished = await speaker.play(audio);
+        Diag.clipsPlayed++;
+        return finished;
+      } catch (e) {
+        Diag.clipsFailed++;
+        Diag.lastError = '$e';
+        Diag.lastErrorAt = DateTime.now();
+      }
+    }
+    if (run != _run) return false;
+    try {
+      await speaker.say(clip.text);
+    } catch (e) {
+      if (run == _run) onProblem?.call(e is AnviError ? e.message : "I couldn't speak that: the phone's voice failed");
+    }
+    return true;
+  }
+
+  Future<void> _warnIfSilenced() async {
+    try {
+      if (await speaker.silenced) onProblem?.call("your phone's media volume is at zero, so you can't hear me");
+    } catch (_) {}
+  }
+
+  /// Completes when everything queued so far has been said.
   Future<void> finished() {
     if (!playing && _queue.isEmpty) return Future.value();
     return (_idle ??= Completer<void>()).future;
   }
 
   Future<void> stop() async {
+    _run++;
     _queue.clear();
-    await _player.stop();
-    duck(false);
-    await _tts.stop();
     playing = false;
     _idle?.complete();
     _idle = null;
+    duck(false);
+    await speaker.stop();
   }
 }

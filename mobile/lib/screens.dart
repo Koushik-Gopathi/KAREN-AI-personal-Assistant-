@@ -13,6 +13,7 @@ import 'main.dart';
 import 'phone_skills.dart';
 import 'config.dart';
 import 'store.dart';
+import 'voice.dart';
 
 const _card = Color(0xFF0B111D);
 const _sub = TextStyle(color: muted, fontSize: 12);
@@ -87,15 +88,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   }
 
   Future<void> _setBackground(bool on) async {
-    if (on) {
-      final started = await BackgroundListening.start(store.wakeWord);
-      if (!started) return _toast("Android didn't allow background listening");
-      if (!await BackgroundListening.batteryUnrestricted) await BackgroundListening.askBatteryUnrestricted();
-    } else {
-      await BackgroundListening.stop();
-    }
-    store.backgroundListening = on;
-    await _save();
+    if (!await BackgroundListening.set(on)) return _toast("Android didn't allow background listening");
+    if (on && !await BackgroundListening.batteryUnrestricted) await BackgroundListening.askBatteryUnrestricted();
     _checkPermissions();
   }
 
@@ -506,9 +500,8 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   Future<void> _testVoice() async {
     setState(() => _voiceNote = 'getting the voice…');
     try {
-      final clip = await anvi.deepgram
-          .speak('Hi, this is ${Store.instance.wakeWord}. If you can hear me, my voice is working.');
-      anvi.player.add(clip);
+      final text = 'Hi, this is ${Store.instance.wakeWord}. If you can hear me, my voice is working.';
+      anvi.player.add(SpeechClip(text, await anvi.deepgram.speak(text)));
       setState(() => _voiceNote = 'playing — did you hear it? If not, turn the media volume up.');
     } catch (e) {
       setState(() => _voiceNote = 'voice failed: $e');

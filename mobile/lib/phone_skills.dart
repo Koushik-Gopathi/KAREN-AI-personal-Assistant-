@@ -13,6 +13,7 @@ import 'package:notification_listener_service/notification_listener_service.dart
 import 'package:permission_handler/permission_handler.dart';
 import 'package:torch_light/torch_light.dart';
 
+import 'background.dart';
 import 'planner.dart';
 import 'planner_tools.dart';
 import 'store.dart';
@@ -48,6 +49,8 @@ class PhoneSkills {
       'action': {'type': 'string', 'enum': ['up', 'down', 'mute', 'unmute']},
     }),
     _tool('battery_status', "The phone's battery level and whether it is charging."),
+    _tool('background_listening', 'Keep listening for your name while the user is in other apps or the screen is off. '
+        'Uses more battery.', {'on': {'type': 'boolean'}}, ['on']),
     _tool('open_phone_settings', 'Open a settings page on the phone.', {
       'page': {
         'type': 'string',
@@ -93,6 +96,7 @@ class PhoneSkills {
         'flashlight' => 'flashlight ${args['on'] == true ? 'on' : 'off'}',
         'phone_volume' => 'setting volume',
         'battery_status' => 'checking battery',
+        'background_listening' => 'turning background listening ${args['on'] == true ? 'on' : 'off'}',
         'open_phone_settings' => 'opening ${args['page'] ?? ''} settings',
         'calendar_events' => 'checking your calendar',
         'add_calendar_event' => 'adding to calendar',
@@ -116,6 +120,7 @@ class PhoneSkills {
       'flashlight' => flashlight(args['on'] == true || arg('on') == 'true'),
       'phone_volume' => volume(number('level'), arg('action')),
       'battery_status' => battery(),
+      'background_listening' => backgroundListening(args['on'] == true || arg('on') == 'true'),
       'open_phone_settings' => openSettings(arg('page')),
       'calendar_events' => calendarEvents(number('days') ?? 1),
       'add_calendar_event' =>
@@ -272,6 +277,10 @@ class PhoneSkills {
     }
     return items.isEmpty ? {'notifications': [], 'note': 'no new notifications'} : {'notifications': items};
   }
+
+  static Future<Map<String, dynamic>> backgroundListening(bool on) async => await BackgroundListening.set(on)
+      ? {'background_listening': on ? 'on' : 'off'}
+      : {'error': "Android didn't allow background listening. Karen must be open on the screen to turn it on."};
 
   // --- flashlight, volume, battery, settings --------------------------------------------------------
   static Future<Map<String, dynamic>> flashlight(bool on) async {

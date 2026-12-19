@@ -21,10 +21,24 @@ class BackgroundListening {
       iosNotificationOptions: const IOSNotificationOptions(showNotification: false),
       foregroundTaskOptions: ForegroundTaskOptions(
         eventAction: ForegroundTaskEventAction.nothing(),
+        // Needed with the screen off: the open mic keeps the phone awake by itself, but it is closed while
+        // Karen fetches and speaks a reply.
         allowWakeLock: true,
-        allowWifiLock: true,
+        allowWifiLock: false, // it only made Wi-Fi faster, at the cost of never letting it rest
       ),
     );
+  }
+
+  /// Turns background listening on or off and saves the choice; false when Android didn't allow it.
+  static Future<bool> set(bool on) async {
+    if (on) {
+      if (!await start(Store.instance.wakeWord)) return false;
+    } else {
+      await stop();
+    }
+    Store.instance.backgroundListening = on;
+    await Store.instance.save();
+    return true;
   }
 
   /// Must be called while the app is on screen (Android only allows starting a

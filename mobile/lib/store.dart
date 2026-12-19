@@ -17,7 +17,7 @@ class Store {
   String voice = 'aura-asteria-en';
   String language = 'english'; // english | telugu | hindi | auto
   bool speakReplies = true;
-  bool backgroundListening = true; // keeps listening in Recents / after swiping the app away
+  bool backgroundListening = false; // keeps listening in Recents / after swiping the app away; the biggest battery use
   bool bargeIn = true; // talking while Karen speaks interrupts her
   bool sounds = true;
   String brain = 'groq'; // groq | openrouter_free | openrouter
@@ -48,6 +48,9 @@ class Store {
   Planner planner = Planner(); // Offers and Deadlines (specs 1 and 2)
   TriageState triage = TriageState(); // the last message checked and today's spend (specs 3 and 4)
 
+  /// 2: background listening became off unless chosen, so a "true" saved as the old default doesn't count.
+  static const _settingsVersion = 2;
+
   File? _file;
 
   Future<void> load() async {
@@ -60,7 +63,7 @@ class Store {
       voice = voices.containsKey(s['voice']) ? s['voice'] : voice;
       language = languages.containsKey(s['language']) ? s['language'] : language;
       speakReplies = s['speak_replies'] ?? speakReplies;
-      backgroundListening = s['background_listening'] ?? backgroundListening;
+      if ((s['version'] ?? 1) >= 2) backgroundListening = s['background_listening'] ?? backgroundListening;
       bargeIn = s['barge_in'] ?? bargeIn;
       sounds = s['sounds'] ?? sounds;
       brain = brains.containsKey(s['brain']) ? s['brain'] : brain;
@@ -80,6 +83,7 @@ class Store {
     final tmp = File('${file.path}.tmp');
     await tmp.writeAsString(jsonEncode({
       'settings': {
+        'version': _settingsVersion,
         'wake_word': wakeWord,
         'voice': voice,
         'language': language,

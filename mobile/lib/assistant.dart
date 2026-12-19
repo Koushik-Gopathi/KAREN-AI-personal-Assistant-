@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:http/http.dart' as http;
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -64,12 +65,12 @@ String afterWakeWord(String t) {
 /// Runs a conversation: wake word, listening, thinking, speaking.
 class Assistant extends ChangeNotifier {
   final AnviConfig cfg;
-  final http.Client client = http.Client();
+  final http.Client client;
   late final Deepgram deepgram = Deepgram(cfg, client);
   late final Tools tools = Tools(cfg, client);
   late final Brain brain = Brain(cfg, client, tools);
-  final mic = MicListener();
-  final player = SpeechPlayer();
+  final MicListener mic;
+  final SpeechPlayer player;
 
   OrbMode mode = OrbMode.sleep;
   bool awake = false;
@@ -88,7 +89,10 @@ class Assistant extends ChangeNotifier {
   bool _checkingWake = false;
   Timer? _errorTimer;
 
-  Assistant(this.cfg) {
+  Assistant(this.cfg, {http.Client? client, MicListener? mic, Speaker? speaker})
+      : client = client ?? http.Client(),
+        mic = mic ?? MicListener(),
+        player = SpeechPlayer(speaker) {
     player.onStart = () {
       if (mode == OrbMode.thinking) _setMode(OrbMode.speaking);
       _startBargeListening();
@@ -175,6 +179,7 @@ class Assistant extends ChangeNotifier {
 
   Future<void> goToSleep() async {
     _gen++;
+    _stopResting();
     await player.stop();
     awake = false;
     detail = '';
@@ -187,6 +192,11 @@ class Assistant extends ChangeNotifier {
   }
 
   Future<void> _afterTurn() async {
+    // background listening was turned off in this turn, with the app already off screen
+    if (!Store.instance.backgroundListening &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) {
+      paused = true;
+    }
     if (awake) {
       await listen();
     } else {
@@ -284,8 +294,10 @@ class Assistant extends ChangeNotifier {
 
   // --- listening --------------------------------------------------------------
   Future<void> listen() async {
-    if (!awake || paused) return;
+    if (!awake) return;
     _setMode(OrbMode.listening);
+    if (paused) return; // resume() starts the mic
+    _resting ??= Timer(restAfter, _rest);
     _plainMic();
     mic.asleep = false;
     mic.onUtterance = _onUtterance;
@@ -293,6 +305,25 @@ class Assistant extends ChangeNotifier {
       _showError('${Store.instance.wakeWord} needs microphone permission');
       await goToSleep();
     }
+  }
+
+  /// Awake with nothing asked for this long, she goes back to sleep: being awake keeps the screen on and
+  /// sends every sound nearby to be transcribed.
+  static const restAfter = Duration(minutes: 2);
+  Timer? _resting;
+
+  void _rest() {
+    // a sound is being checked right now: it may be a request, which cancels this
+    if (mode != OrbMode.listening) {
+      _resting = Timer(const Duration(seconds: 5), _rest);
+    } else {
+      goToSleep();
+    }
+  }
+
+  void _stopResting() {
+    _resting?.cancel();
+    _resting = null;
   }
 
   Future<void> _onUtterance(Uint8List wav) async {
@@ -318,21 +349,30 @@ class Assistant extends ChangeNotifier {
   }
 
   // --- a conversation turn ----------------------------------------------------
-  final _clips = <Future<Object?>>[];
+  final _clips = <Future<SpeechClip>>[];
   int _released = 0;
   bool _release = false, _muted = false, _filled = false;
   Future<void> _pump = Future.value();
 
   void _queueSpeech(String sentence, [Future<Uint8List> Function(String)? synth]) {
-    if (_muted || !Store.instance.speakReplies || !RegExp(r'[\w\u0900-\u097F\u0C00-\u0C7F]').hasMatch(sentence)) return;
-    final text = sentence.trim();
-    final lang = Deepgram.indicLanguage(text);
-    if (lang.isNotEmpty && cfg.sarvamKey.isEmpty) {
-      _clips.add(Future<Object?>.value(SayText(Deepgram.cleanForSpeech(text), lang)));
-    } else {
-      _clips.add((synth ?? deepgram.speak)(text).then<Object?>((b) => b).catchError((_) => null));
-    }
+    final text = Deepgram.cleanForSpeech(sentence);
+    if (_muted || !Store.instance.speakReplies || !RegExp(r'[\w\u0900-\u097F\u0C00-\u0C7F]').hasMatch(text)) return;
+    _clips.add(_clip(text, synth ?? deepgram.speak));
     _drain();
+  }
+
+  /// Without the cloud voice (no Telugu/Hindi key, or it failed) the clip has only its words, which the
+  /// phone's own voice reads.
+  Future<SpeechClip> _clip(String text, Future<Uint8List> Function(String) synth) async {
+    if (Deepgram.indicLanguage(text).isNotEmpty && cfg.sarvamKey.isEmpty) return SpeechClip(text);
+    try {
+      return SpeechClip(text, await synth(text));
+    } catch (e) {
+      Diag.clipsFailed++;
+      Diag.lastError = '$e';
+      Diag.lastErrorAt = DateTime.now();
+      return SpeechClip(text);
+    }
   }
 
   void _drain() {
@@ -342,7 +382,7 @@ class Assistant extends ChangeNotifier {
       final clip = _clips[_released++];
       _pump = _pump.then((_) async {
         final item = await clip;
-        if (item != null && gen == _gen && !_muted) player.add(item);
+        if (gen == _gen) player.add(item);
       });
     }
   }
@@ -354,6 +394,7 @@ class Assistant extends ChangeNotifier {
 
   Future<void> ask(String text) async {
     final gen = ++_gen;
+    _stopResting();
     you = text;
     reply = '';
     detail = '';
@@ -398,14 +439,18 @@ class Assistant extends ChangeNotifier {
           case TextDelta(:final text):
             full += text;
             final (visible, hasCode) = visibleText(full, isFinal: false);
-            if (hasCode && !_muted) {
-              _muted = true;
-              detail = 'writing code';
-            }
             if (visible.length > spokenLen) {
               feed(visible.substring(spokenLen));
               spokenLen = visible.length;
               reply = visible.replaceAll(RegExp(r'\s+'), ' ').trim();
+            }
+            if (hasCode && !_muted) {
+              _queueSpeech(buffer); // say what came before the code, not the code
+              buffer = '';
+              _muted = true;
+              detail = 'writing code';
+              _release = true;
+              _drain();
             }
             if (!hasCode && (visible.length > 160 || RegExp(r'[.!?]\s+[^\s`]').hasMatch(visible))) {
               _release = true;
@@ -446,7 +491,10 @@ class Assistant extends ChangeNotifier {
 
       final (spoken, blocks) = splitCode(full);
       if (blocks.isNotEmpty) {
-        _muted = true;
+        _muted = false;
+        if (_clips.length == (_filled ? 1 : 0)) _queueSpeech("Here's the code.");
+        _release = true;
+        _drain();
         code = blocks;
         _codeShown.add(blocks);
       } else {
@@ -473,20 +521,26 @@ class Assistant extends ChangeNotifier {
   }
 
   // --- app lifecycle ------------------------------------------------------------
+  bool get _answering => mode == OrbMode.thinking || mode == OrbMode.speaking;
+
   Future<void> pause() async {
     if (Store.instance.backgroundListening) return; // the foreground service keeps the mic alive
     if (PhoneVision.busy) return; // Karen opened the camera herself and is waiting for the photo
     paused = true;
+    passive = false;
+    _stopResting();
+    await mic.stop();
+    // Finish the reply, with the mic off: "open WhatsApp" itself sends Karen off screen before she answers.
+    if (_answering) return;
     _gen++;
     await player.stop();
-    await mic.stop();
-    passive = false;
     notifyListeners();
   }
 
   Future<void> resume() async {
     if (!paused) return;
     paused = false;
+    if (_answering) return; // the turn goes back to listening when it ends
     await _afterTurn();
   }
 
@@ -536,6 +590,7 @@ class Assistant extends ChangeNotifier {
 
   @override
   void dispose() {
+    _stopResting();
     mic.stop();
     player.stop();
     _codeShown.close();
