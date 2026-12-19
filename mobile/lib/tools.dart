@@ -7,6 +7,7 @@ import 'package:android_intent_plus/android_intent.dart';
 import 'package:http/io_client.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'chat_tools.dart';
 import 'config.dart';
 import 'message_tools.dart';
 import 'phone_skills.dart';
@@ -75,9 +76,10 @@ final phoneTools = [
   ...PhoneSkills.tools,
   ...PlannerTools.tools,
   ...MessageTools.tools,
+  ...ChatTools.tools,
 ];
 
-String toolStatus(String name, Map args) => PlannerTools.names.contains(name) ? PlannerTools.status(name) : MessageTools.names.contains(name) ? MessageTools.status(name) : PhoneSkills.names.contains(name) ? PhoneSkills.status(name, args) : switch (name) {
+String toolStatus(String name, Map args) => name == ChatTools.name ? ChatTools.status(args) : PlannerTools.names.contains(name) ? PlannerTools.status(name) : MessageTools.names.contains(name) ? MessageTools.status(name) : PhoneSkills.names.contains(name) ? PhoneSkills.status(name, args) : switch (name) {
       'web_search' => 'searching: ${args['query'] ?? ''}',
       'get_news' => 'checking the news',
       'get_weather' => 'checking the weather',
@@ -139,6 +141,7 @@ class Tools {
         case 'look_with_camera':
           return await PhoneVision.look(cfg, client, arg('question'), arg('source'));
         default:
+          if (name == ChatTools.name) return await ChatTools.run(args);
           if (PlannerTools.names.contains(name)) return await PlannerTools.run(name, args);
           if (MessageTools.names.contains(name)) return await MessageTools.run(name, args);
           if (PhoneSkills.names.contains(name)) return await PhoneSkills.run(name, args);

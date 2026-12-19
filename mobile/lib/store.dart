@@ -3,11 +3,12 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'chats.dart';
 import 'planner.dart';
 import 'triage.dart';
 
-/// Karen's saved state on the phone: settings, long-term memory and chat history
-/// (one JSON file in the app's private storage).
+/// Karen's saved state on the phone: settings and long-term memory in one JSON file in the app's private
+/// storage, and Chats in files of their own.
 class Store {
   Store._();
   static final Store instance = Store._();
@@ -43,7 +44,8 @@ class Store {
 
   // --- memory & history ----------------------------------------------------------
   final memories = <Map<String, dynamic>>[]; // {fact, added}
-  final history = <Map<String, dynamic>>[]; // {at, you, karen, steps}
+  ChatStore chats = ChatStore();
+  List<Object?> _oldHistory = []; // from before Chats, only while it couldn't be moved into them
   final protocols = <String, Map<String, dynamic>>{}; // key -> {name, steps, saved, runs}
   Planner planner = Planner(); // Offers and Deadlines (specs 1 and 2)
   TriageState triage = TriageState(); // the last message checked and today's spend (specs 3 and 4)
@@ -56,6 +58,7 @@ class Store {
   Future<void> load() async {
     final dir = await getApplicationDocumentsDirectory();
     _file = File('${dir.path}/karen_state.json');
+    _oldHistory = [];
     try {
       final data = jsonDecode(await _file!.readAsString());
       final s = Map<String, dynamic>.from(data['settings'] ?? {});
@@ -68,12 +71,17 @@ class Store {
       sounds = s['sounds'] ?? sounds;
       brain = brains.containsKey(s['brain']) ? s['brain'] : brain;
       memories.addAll((data['memories'] as List? ?? []).map((m) => Map<String, dynamic>.from(m)));
-      history.addAll((data['history'] as List? ?? []).map((m) => Map<String, dynamic>.from(m)));
+      _oldHistory = data['history'] as List? ?? [];
       (data['protocols'] as Map? ?? {}).forEach((k, v) => protocols['$k'] = Map<String, dynamic>.from(v as Map));
       if (data['planner'] is Map) planner = Planner.fromJson(Map<String, dynamic>.from(data['planner']));
       if (data['triage'] is Map) triage = TriageState.fromJson(Map<String, dynamic>.from(data['triage']));
     } catch (_) {
       // first run or unreadable file: keep defaults
+    }
+    try {
+      if (await chats.load(dir, oldHistory: _oldHistory)) _oldHistory = [];
+    } catch (_) {
+      // no room on the phone: this Chat works, but isn't kept
     }
   }
 
@@ -94,7 +102,7 @@ class Store {
         'brain': brain,
       },
       'memories': memories,
-      'history': history.length > 300 ? history.sublist(history.length - 300) : history,
+      if (_oldHistory.isNotEmpty) 'history': _oldHistory,
       'protocols': protocols,
       'planner': planner.toJson(),
       'triage': triage.toJson(),
@@ -205,21 +213,5 @@ class Store {
     if (memories.isEmpty) return '';
     final recent = memories.length > 40 ? memories.sublist(memories.length - 40) : memories;
     return 'Things the user asked you to remember: ${recent.map((m) => '${m['fact']} (saved ${m['added']})').join('; ')}. ';
-  }
-
-  // --- history -----------------------------------------------------------------------
-  void logExchange(String you, String karen, List<(String, String)> steps) {
-    history.add({
-      'at': DateTime.now().millisecondsSinceEpoch,
-      'you': you,
-      'karen': karen,
-      'steps': [for (final (text, outcome) in steps) '$text${outcome == 'done' ? '' : ' ($outcome)'}'],
-    });
-    save();
-  }
-
-  void clearHistory() {
-    history.clear();
-    save();
   }
 }

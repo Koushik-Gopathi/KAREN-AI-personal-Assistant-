@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'assistant.dart';
 import 'background.dart';
+import 'chats.dart';
 import 'diag.dart';
 import 'orb.dart';
 import 'main.dart';
@@ -305,13 +306,13 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
         ListTile(
           leading: const Icon(Icons.history),
           title: const Text('Chat history'),
-          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HistoryScreen())),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => HistoryScreen(anvi: widget.anvi))),
         ),
         ListTile(
           leading: const Icon(Icons.refresh),
           title: const Text('Start a new conversation'),
           onTap: () {
-            widget.anvi.forgetConversation();
+            widget.anvi.newChat();
             _toast('Started a new conversation');
           },
         ),
@@ -321,48 +322,87 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
 }
 
 // ---------------------------------------------------------------------------
-// Chat history
+// Chat history: every Chat, and one Chat to read and carry on
 // ---------------------------------------------------------------------------
+String _when(DateTime t) {
+  final now = DateTime.now();
+  final time = '${t.hour % 12 == 0 ? 12 : t.hour % 12}:${t.minute.toString().padLeft(2, '0')} ${t.hour < 12 ? 'AM' : 'PM'}';
+  if (t.year == now.year && t.month == now.month && t.day == now.day) return 'Today $time';
+  final yesterday = DateTime(now.year, now.month, now.day - 1);
+  if (t.year == yesterday.year && t.month == yesterday.month && t.day == yesterday.day) return 'Yesterday $time';
+  return '${t.day}/${t.month}/${t.year} $time';
+}
+
+Widget _historyCard({required Widget child}) => Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0x225FE3FF)),
+      ),
+      child: child,
+    );
+
+Future<bool> _sure(BuildContext context, String question, String yes) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _card,
+        title: Text(question),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text(yes)),
+        ],
+      ),
+    ) ??
+    false;
+
 class HistoryScreen extends StatefulWidget {
-  const HistoryScreen({super.key});
+  final Assistant anvi;
+  const HistoryScreen({super.key, required this.anvi});
 
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
 }
 
 class _HistoryScreenState extends State<HistoryScreen> {
-  static String _when(int ms) {
-    final t = DateTime.fromMillisecondsSinceEpoch(ms);
-    final now = DateTime.now();
-    final time = '${t.hour % 12 == 0 ? 12 : t.hour % 12}:${t.minute.toString().padLeft(2, '0')} ${t.hour < 12 ? 'AM' : 'PM'}';
-    if (t.year == now.year && t.month == now.month && t.day == now.day) return 'Today $time';
-    final yesterday = now.subtract(const Duration(days: 1));
-    if (t.year == yesterday.year && t.month == yesterday.month && t.day == yesterday.day) return 'Yesterday $time';
-    return '${t.day}/${t.month}/${t.year} $time';
+  ChatStore get _chats => Store.instance.chats;
+
+  Future<void> _open(ChatInfo info) async {
+    final chat = await _chats.read(info.id);
+    if (!mounted) return;
+    if (chat == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("This chat is damaged and can't be opened")));
+      return;
+    }
+    await Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => ChatScreen(anvi: widget.anvi, chat: chat)));
+    if (mounted) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
-    final items = Store.instance.history.reversed.toList();
+    final items = _chats.list();
     return Scaffold(
       appBar: AppBar(title: const Text('Chat history'), backgroundColor: bg, actions: [
+        IconButton(
+          icon: const Icon(Icons.add_comment_outlined),
+          tooltip: 'New chat',
+          onPressed: () async {
+            await widget.anvi.newChat();
+            if (context.mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+          },
+        ),
         if (items.isNotEmpty)
           IconButton(
             icon: const Icon(Icons.delete_outline),
             tooltip: 'Clear history',
             onPressed: () async {
-              final ok = await showDialog<bool>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  backgroundColor: _card,
-                  title: const Text('Clear chat history?'),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
-                    FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Clear')),
-                  ],
-                ),
-              );
-              if (ok == true) setState(Store.instance.clearHistory);
+              if (!await _sure(context, 'Clear chat history?', 'Clear')) return;
+              await widget.anvi.newChat();
+              await _chats.clear();
+              if (mounted) setState(() {});
             },
           ),
       ]),
@@ -372,32 +412,90 @@ class _HistoryScreenState extends State<HistoryScreen> {
               padding: const EdgeInsets.all(16),
               itemCount: items.length,
               itemBuilder: (_, i) {
-                final h = items[i];
-                final steps = (h['steps'] as List? ?? []).cast<String>();
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 14),
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: _card,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0x225FE3FF)),
+                final c = items[i];
+                final isOpen = c.id == _chats.open.id;
+                return InkWell(
+                  onTap: () => _open(c),
+                  child: _historyCard(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('${_when(c.last)}${isOpen ? ' · open now' : ''}',
+                          style: const TextStyle(color: muted, fontSize: 11)),
+                      const SizedBox(height: 8),
+                      Text(c.title),
+                    ]),
                   ),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(_when(h['at'] as int), style: const TextStyle(color: muted, fontSize: 11)),
-                    const SizedBox(height: 8),
-                    SelectableText('${h['you']}', style: const TextStyle(fontStyle: FontStyle.italic)),
-                    for (final s in steps)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text('✓ $s',
-                            style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: Color(0xFF7F93A3))),
-                      ),
-                    const SizedBox(height: 8),
-                    SelectableText('${h['karen']}', style: const TextStyle(color: Color(0xCCD6E4EE), height: 1.45)),
-                  ]),
                 );
               },
             ),
+    );
+  }
+}
+
+/// One Chat, to read and to carry on with.
+class ChatScreen extends StatelessWidget {
+  final Assistant anvi;
+  final Chat chat;
+  const ChatScreen({super.key, required this.anvi, required this.chat});
+
+  @override
+  Widget build(BuildContext context) {
+    final turns = chat.turns.where((t) => !t.pending).toList().reversed.toList();
+    return Scaffold(
+      appBar: AppBar(title: Text(chat.title), backgroundColor: bg, actions: [
+        IconButton(
+          icon: const Icon(Icons.delete_outline),
+          tooltip: 'Delete this chat',
+          onPressed: () async {
+            if (!await _sure(context, 'Delete this chat?', 'Delete')) return;
+            final chats = Store.instance.chats;
+            if (chats.open.id == chat.id) await anvi.newChat();
+            await chats.delete(chat.id);
+            if (context.mounted) Navigator.of(context).pop();
+          },
+        ),
+      ]),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          child: FilledButton.icon(
+            icon: const Icon(Icons.chat_outlined),
+            label: const Text('Continue this chat'),
+            onPressed: () async {
+              await anvi.continueChat(chat.id);
+              if (context.mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+            },
+          ),
+        ),
+      ),
+      // starts at the newest, like a chat
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ListView.builder(
+          reverse: true,
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(16),
+          itemCount: turns.length,
+          itemBuilder: (_, i) {
+            final t = turns[i];
+            return _historyCard(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(_when(t.at), style: const TextStyle(color: muted, fontSize: 11)),
+                const SizedBox(height: 8),
+                SelectableText(t.you, style: const TextStyle(fontStyle: FontStyle.italic)),
+                for (final s in t.steps)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text('✓ $s',
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: Color(0xFF7F93A3))),
+                  ),
+                const SizedBox(height: 8),
+                SelectableText(t.interrupted ? '(stopped before she finished)' : t.live ?? t.karen,
+                    style: const TextStyle(color: Color(0xCCD6E4EE), height: 1.45)),
+              ]),
+            );
+          },
+        ),
+      ),
     );
   }
 }

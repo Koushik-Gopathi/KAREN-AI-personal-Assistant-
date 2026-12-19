@@ -1,5 +1,6 @@
 // Words from the user's messages and notifications never reach a free OpenRouter model, whichever Brain is
 // chosen in Settings, and codes and bank alerts reach no Brain at all.
+import 'package:anvi/chats.dart';
 import 'package:anvi/phone_skills.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/planner_tools.dart';
@@ -30,7 +31,8 @@ void main() {
         });
     Store.instance
       ..planner = Planner()
-      ..triage = TriageState();
+      ..triage = TriageState()
+      ..chats = ChatStore();
     PlannerTools.triageBrain = null;
   });
   tearDown(() {
@@ -76,7 +78,7 @@ void main() {
     final brain = ai.brain();
     ai.script.addAll([Say.tool('read_notifications'), const Say('Arjun wrote.')]);
     await say(brain, 'read my notifications');
-    brain.reset();
+    await Store.instance.chats.startNew();
     await say(brain, 'hello');
     expect(ai.sent.last.host, 'openrouter.ai');
     expect(ai.sent.last.raw, isNot(contains('Arjun')));

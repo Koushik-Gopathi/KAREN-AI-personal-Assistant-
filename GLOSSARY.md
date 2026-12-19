@@ -33,12 +33,32 @@ Karen's spoken summary of the day, which also carries any **Offers** that aren't
 _Avoid_: digest, daily summary
 
 **Chosen chat**:
-A WhatsApp chat or person, or an email sender or domain, that the user has told Karen, by voice, that she may read. Messages from anything else are never read. The user may say "watch ...".
+A WhatsApp chat or person, or an email sender or domain, that the user has told Karen, by voice, that she may read. Karen never reads messages from anything else by herself; a **Screen question** covers only what the user has open and asks about. The user may say "watch ...".
 _Avoid_: allow-list, watched chat (a **Watcher** is something else), whitelist
 
 **Saved message**:
 A message or email notification from a **Chosen chat** that Karen keeps on the phone for 7 days, or until the user says "forget my messages".
 _Avoid_: captured message, stored notification, inbox
+
+### Talking with Karen
+
+**Chat**:
+One conversation between the user and Karen, which she remembers and carries on after the app is closed. "New chat" starts another; old ones can be opened and continued. A WhatsApp conversation is a **Chosen chat**, never just a Chat.
+_Avoid_: session, thread, history
+
+### Helping in other apps
+
+**Karen's icon**:
+The small round icon that sits on top of other apps while the user has asked Karen to "stay on screen". Tapping it makes her listen; dragging it away removes it.
+_Avoid_: bubble, floating app, widget, overlay
+
+**Screen question**:
+A question the user asks about what another app is showing right now. Karen reads the text on the screen for that one question and doesn't keep it; the question and her answer stay in the **Chat**.
+_Avoid_: screenshot, screen capture, scan
+
+**Phone's assistant**:
+The one app Android opens on the assistant gesture, such as a long-press. The user picks it, for example Gemini or Karen.
+_Avoid_: default app, digital assistant
 
 ### The user's work
 

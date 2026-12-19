@@ -547,7 +547,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(width: 8),
                 _CornerButton(
                     icon: Icons.history,
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HistoryScreen()))),
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => HistoryScreen(anvi: anvi)))),
                 const Spacer(),
                 if (anvi.code.isNotEmpty) _CornerButton(icon: Icons.code, onTap: _showCode),
                 const SizedBox(width: 8),

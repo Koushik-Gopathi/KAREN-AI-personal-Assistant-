@@ -505,6 +505,7 @@ class Assistant extends ChangeNotifier {
       await player.finished();
       if (gen != _gen) return;
       if (steps.isNotEmpty && steps.every((s) => s.$2 == 'done')) Sounds.play('done');
+      unawaited(brain.tidy());
       await _afterTurn();
     } catch (e) {
       if (gen != _gen) return;
@@ -536,11 +537,22 @@ class Assistant extends ChangeNotifier {
     await _afterTurn();
   }
 
-  void forgetConversation() {
-    brain.reset();
+  /// Starts a fresh Chat; the old one is kept.
+  Future<void> newChat() async {
     you = '';
     reply = '';
     notifyListeners();
+    await Store.instance.chats.startNew();
+  }
+
+  /// Goes back to an old Chat, with its last answer on screen; false when it can't be opened.
+  Future<bool> continueChat(String id) async {
+    if (!await Store.instance.chats.openChat(id)) return false;
+    final last = Store.instance.chats.open.turns.last;
+    you = last.you;
+    reply = last.live ?? last.karen;
+    notifyListeners();
+    return true;
   }
 
   // --- code blocks ----------------------------------------------------------------
