@@ -14,9 +14,11 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:torch_light/torch_light.dart';
 
 import 'background.dart';
+import 'messages.dart' show messageWords;
 import 'planner.dart';
 import 'planner_tools.dart';
 import 'store.dart';
+import 'triage.dart' show MessageFilter;
 
 Map<String, dynamic> _tool(String name, String description,
         [Map<String, dynamic> props = const {}, List<String> required = const []]) =>
@@ -264,6 +266,7 @@ class PhoneSkills {
           ongoing: n['onGoing'] == true,
         ),
     ];
+    var leftOut = 0;
     final seen = <String>{};
     final want = app.toLowerCase();
     final items = <Map<String, dynamic>>[];
@@ -272,10 +275,22 @@ class PhoneSkills {
       final appName = _appNames[pkg] ?? pkg.split('.').last;
       if (want.isNotEmpty && !appName.toLowerCase().contains(want) && !pkg.contains(want)) continue;
       if (text.isEmpty || !seen.add('$pkg|$title|$text')) continue;
+      // codes, bank alerts and passwords never reach a Brain, even when the user asks
+      if (MessageFilter.sensitiveText('$title $text')) {
+        leftOut++;
+        continue;
+      }
       items.add({'app': appName, 'from': title, 'text': text});
       if (items.length >= 15) break;
     }
-    return items.isEmpty ? {'notifications': [], 'note': 'no new notifications'} : {'notifications': items};
+    return {
+      'notifications': items,
+      if (items.isEmpty && leftOut == 0) 'note': 'no new notifications',
+      if (leftOut > 0)
+        'left_out': '$leftOut not read because they look like a code, a bank alert or a password; tell the user to '
+            'check the notification shade for those',
+      if (items.isNotEmpty) messageWords: [for (final i in items) '${i['text']}'],
+    };
   }
 
   static Future<Map<String, dynamic>> backgroundListening(bool on) async => await BackgroundListening.set(on)

@@ -6,8 +6,10 @@ import 'package:http/http.dart' as http;
 import 'dart:io' show SocketException, HandshakeException;
 
 import 'config.dart';
+import 'messages.dart' show messageWords;
 import 'store.dart';
 import 'tools.dart';
+import 'triage.dart' show privatePaidRoute, rupeesPerDollar;
 import 'voice.dart';
 
 sealed class BrainEvent {}
@@ -67,7 +69,13 @@ class Brain {
 
   Brain(this.cfg, this.client, this.tools);
 
-  void reset() => _history.clear();
+  /// The conversation holds words from the user's messages, so it only goes to Brains that may see them.
+  bool _private = false;
+
+  void reset() {
+    _history.clear();
+    _private = false;
+  }
 
   bool _usePc = false;
   bool _lastTurnUsedPc = false;
@@ -301,6 +309,7 @@ class Brain {
           steps.add(step);
           if (tools.pc.toolDefs.any((t) => t['function']['name'] == c['name'])) usedPc = true;
           yield StepDone(step.$1, step.$2);
+          if (result.remove(messageWords) != null) _private = true;
           final text = jsonEncode(result);
           convo.add({
             'role': 'tool',
@@ -345,12 +354,21 @@ class Brain {
     }
   }
 
+  /// Who may see message words: Groq, then paid Haiku with zero retention while today's limit allows it.
+  List<(String, String)> _privateModels(List<Map<String, dynamic>> msgs) => [
+        for (final m in (AnviConfig.brains['groq']!['models'] as List).cast<String>()) ('groq', m),
+        if (cfg.openrouterKey.isNotEmpty &&
+            Store.instance.triage.canSpend(privatePaidRoute.cost(_estimate(msgs), _paidReply), DateTime.now()))
+          (privatePaidRoute.provider, privatePaidRoute.model),
+      ];
+  static const _paidReply = 3000; // the most a paid answer may cost, in tokens
+
   /// Tries each model; when all are rate limited, waits (up to 45 s) for the first to free up.
   Stream<Map<String, dynamic>> _streamWithFallback(List<Map<String, dynamic>> msgs, bool useTools,
       bool wantsAction) async* {
-    final models = cfg.turnModels(wantsAction);
     var networkFailures = 0;
     for (var round = 0; round < 6; round++) {
+      final models = _private ? _privateModels(msgs) : cfg.turnModels(wantsAction);
       for (final (provider, model) in models) {
         if ((_freeAt[model] ?? DateTime(2000)).isAfter(DateTime.now())) continue;
         var started = false;
@@ -402,7 +420,8 @@ class Brain {
   Stream<Map<String, dynamic>> _stream(List<Map<String, dynamic>> msgs, bool useTools, String model,
       String provider) async* {
     final onGroq = provider == 'groq';
-    final budget = onGroq ? (_tokenLimit - _estimate(msgs)).clamp(600, 3000) : 3000;
+    final budget = onGroq ? (_tokenLimit - _estimate(msgs)).clamp(600, _paidReply) : _paidReply;
+    final private = _private && !onGroq;
     final request = http.Request('POST', Uri.parse(cfg.urlFor(provider)))
       ..headers.addAll({
         'Authorization': 'Bearer ${cfg.keyFor(provider)}',
@@ -418,6 +437,9 @@ class Brain {
         if (onGroq && model.startsWith('openai/gpt-oss')) 'reasoning_effort': 'low',
         // Claude caches the unchanging start of the prompt (tools + system): a tenth of the price after the first call
         if (model.startsWith('anthropic/')) 'cache_control': {'type': 'ephemeral'},
+        // message words only go to OpenRouter providers that keep nothing, and it says what the call cost
+        if (private) 'provider': {'zdr': true, 'data_collection': 'deny'},
+        if (private) 'usage': {'include': true},
         if (useTools) 'tools': _tools,
         if (useTools) 'tool_choice': 'auto',
       });
@@ -436,14 +458,30 @@ class Brain {
       throw AnviError('${onGroq ? 'Groq' : 'OpenRouter'} error ${response.statusCode}');
     }
     final lines = response.stream.transform(utf8.decoder).transform(const LineSplitter());
-    await for (final line in lines) {
-      if (!line.startsWith('data:')) continue;
-      final data = line.substring(5).trim();
-      if (data == '[DONE]') break;
-      final chunk = jsonDecode(data);
-      if (chunk['error'] != null) throw AnviError('Groq: ${chunk['error']}');
-      final choices = chunk['choices'] as List? ?? [];
-      if (choices.isNotEmpty) yield Map<String, dynamic>.from(choices.first['delta'] ?? {});
+    var written = 0;
+    double? cost; // rupees
+    try {
+      await for (final line in lines) {
+        if (!line.startsWith('data:')) continue;
+        final data = line.substring(5).trim();
+        if (data == '[DONE]') break;
+        written += data.length;
+        final chunk = jsonDecode(data);
+        if (chunk['error'] != null) throw AnviError('${onGroq ? 'Groq' : 'OpenRouter'}: ${chunk['error']}');
+        final usage = chunk['usage'];
+        if (usage is Map && usage['cost'] is num) cost = (usage['cost'] as num) * rupeesPerDollar;
+        final choices = chunk['choices'] as List? ?? [];
+        if (choices.isNotEmpty) yield Map<String, dynamic>.from(choices.first['delta'] ?? {});
+      }
+    } finally {
+      // also when interrupted: what was already written is paid for
+      if (private) {
+        final spent = cost ?? privatePaidRoute.cost(_estimate(msgs), written ~/ 3);
+        Store.instance.triage
+          ..startDay(DateTime.now())
+          ..spentToday += spent;
+        unawaited(Store.instance.save());
+      }
     }
   }
 }

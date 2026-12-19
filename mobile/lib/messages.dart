@@ -6,6 +6,10 @@ library;
 
 import 'package:flutter/services.dart';
 
+/// A tool result that repeats words from the user's messages or notifications lists them under this key. The
+/// Brain takes it out, and from then on the conversation only goes to Brains that may see such words.
+const messageWords = '_message_words';
+
 /// A message kept from a Chosen chat, or an email from a chosen sender.
 class SavedMessage {
   final int id; // grows with every message kept, so "after id" means "newer than"

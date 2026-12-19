@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'background.dart';
 import 'message_tools.dart';
+import 'messages.dart' show messageWords;
 import 'phone_skills.dart';
 import 'planner.dart';
 import 'store.dart';
@@ -105,6 +106,7 @@ class PlannerTools {
         result = {
           'count': w.length,
           'offers': [for (final o in w) _offerForBrain(o, now)],
+          ..._quoting(w),
           if (w.isEmpty) 'say': 'Nothing waiting right now.',
           if (check?.say != null) 'messages_note': check!.say,
           if (check?.previewNote != null) 'preview_note': check!.previewNote,
@@ -124,6 +126,7 @@ class PlannerTools {
         result = await _carryOut(a, about: offer);
         final next = planner.waiting().where((o) => o.id != id).firstOrNull;
         if (!a.needsConfirmation) result['next'] = next == null ? "That's everything for now." : _offerForBrain(next, now);
+        result.addAll(_quoting([offer, if (!a.needsConfirmation && next != null) next]));
       case 'add_deadline':
         final due = parseDue(arg('due'));
         if (due == null) {
@@ -220,6 +223,12 @@ class PlannerTools {
     } catch (_) {
       return false; // the listener isn't there (Notification access off)
     }
+  }
+
+  /// Marks a result that repeats the words of messages: a reply Offer quotes the message it answers.
+  static Map<String, dynamic> _quoting(Iterable<Offer> offers) {
+    final words = [for (final o in offers.where((o) => o.kind == 'reply')) ...[o.message, o.draft]];
+    return {if (words.isNotEmpty) messageWords: words};
   }
 
   static Map<String, dynamic> _offerForBrain(Offer o, DateTime now) =>
