@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:android_intent_plus/android_intent.dart';
 import 'package:battery_plus/battery_plus.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:flutter_contacts/flutter_contacts.dart' show ContactProperty, FlutterContacts;
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
@@ -170,34 +171,61 @@ class PhoneSkills {
   static final _recent = <ServiceNotificationEvent>[];
   static StreamSubscription? _listening;
 
+  static const _share = MethodChannel('karen/share');
+
+  /// How long to wait for Android to start the listener.
+  @visibleForTesting
+  static Duration listenerWait = const Duration(seconds: 4);
+
+  /// 'off', 'not_started' (allowed, but Android hasn't started the listener) or 'running': see NotificationAccess.kt.
+  static Future<String> _notificationStatus() async {
+    try {
+      return await _share.invokeMethod<String>('notificationStatus') ?? 'off';
+    } catch (_) {
+      return 'off';
+    }
+  }
+
+  /// Whether the user has allowed Karen's current listener.
+  static Future<bool> notificationsAllowed() async => await _notificationStatus() != 'off';
+
+  /// Whether Android has actually started the listener, not just allowed it.
+  static Future<bool> notificationsWorking() async => await _notificationStatus() == 'running';
+
+  static Future<void> openNotificationAccess() => _share.invokeMethod('openNotificationAccess');
+
   /// Keep the latest notifications while Karen runs (Android shows only the active ones otherwise).
   static Future<void> startNotificationListener() async {
-    if (_listening != null || !await NotificationListenerService.isPermissionGranted()) return;
-    _listening = NotificationListenerService.notificationsStream.listen((e) {
-      if (e.hasRemoved == true || e.content.isEmpty) return;
-      _recent.add(e);
-      if (_recent.length > 60) _recent.removeAt(0);
-    });
-    await _rebind(); // after a reinstall the permission survives but the listener often isn't bound
+    if (!await notificationsAllowed()) return;
+    try {
+      _listening ??= NotificationListenerService.notificationsStream.listen((e) {
+        if (e.hasRemoved == true || e.content.isEmpty) return;
+        _recent.add(e);
+        if (_recent.length > 60) _recent.removeAt(0);
+      });
+    } catch (_) {} // only the history is lost: the active ones can still be read
+    await _ensureListenerRunning();
   }
 
-  /// Ask Android to bind the notification listener again (see MainActivity).
-  static Future<void> _rebind() async {
+  /// After an update the permission survives but the listener often isn't started: give Android a moment
+  /// to do it, then ask for it.
+  static Future<bool> _ensureListenerRunning() async {
+    if (await _waitForListener()) return true;
     try {
-      await const MethodChannel('karen/share').invokeMethod('rebindNotifications');
-      await Future.delayed(const Duration(milliseconds: 1200));
-    } catch (_) {}
-  }
-
-  /// Whether Android has actually started the listener, not just granted the permission.
-  static Future<bool> notificationsWorking() async {
-    if (!await NotificationListenerService.isPermissionGranted()) return false;
-    if (_recent.isNotEmpty) return true;
-    try {
-      await NotificationListenerService.getActiveNotifications();
-      return true;
+      await _share.invokeMethod('rebindNotifications');
     } catch (_) {
       return false;
+    }
+    return _waitForListener();
+  }
+
+  static Future<bool> _waitForListener() async {
+    final waited = Stopwatch()..start();
+    while (true) {
+      final status = await _notificationStatus();
+      if (status != 'not_started') return status == 'running';
+      if (waited.elapsed >= listenerWait) return false;
+      await Future.delayed(listenerWait ~/ 10);
     }
   }
 
@@ -210,33 +238,36 @@ class PhoneSkills {
   };
 
   static Future<Map<String, dynamic>> readNotifications(String app) async {
-    if (!await NotificationListenerService.isPermissionGranted()) {
+    if (!await notificationsAllowed()) {
       return {'error': "notification access is off. Tell the user to open Karen's settings and allow notification access."};
     }
     await startNotificationListener();
-    var active = await NotificationListenerService.getActiveNotifications();
-    if (active.isEmpty && _recent.isEmpty) {
-      // the listener is granted but not bound (common right after installing): kick it and retry
-      await _rebind();
-      active = await NotificationListenerService.getActiveNotifications();
-      if (active.isEmpty) {
-        return {
-          'error': 'Android has not started the notification listener yet. Tell the user to open Settings > '
-              'Notification access, turn Karen OFF and ON again, then ask once more.',
-        };
-      }
+    final active = await _share.invokeListMethod<Map>('activeNotifications');
+    if (active == null) {
+      return {
+        'error': 'Android has not started the notification listener yet. Tell the user to open Settings > '
+            'Notification access, turn Karen OFF and ON again, then ask once more.',
+      };
     }
+    final all = [
+      for (final n in _recent.reversed) (pkg: n.packageName, title: n.title, text: n.content, ongoing: n.onGoing),
+      for (final n in active)
+        (
+          pkg: '${n['packageName'] ?? ''}',
+          title: '${n['title'] ?? ''}',
+          text: '${n['content'] ?? ''}',
+          ongoing: n['onGoing'] == true,
+        ),
+    ];
     final seen = <String>{};
     final want = app.toLowerCase();
     final items = <Map<String, dynamic>>[];
-    for (final n in [..._recent.reversed, ...active]) {
-      final pkg = n.packageName;
-      if (pkg == 'com.koushik.anvi' || n.onGoing == true) continue;
+    for (final (:pkg, :title, :text, :ongoing) in all) {
+      if (pkg == 'com.koushik.anvi' || ongoing) continue;
       final appName = _appNames[pkg] ?? pkg.split('.').last;
       if (want.isNotEmpty && !appName.toLowerCase().contains(want) && !pkg.contains(want)) continue;
-      final key = '$pkg|${n.title}|${n.content}';
-      if (n.content.isEmpty || !seen.add(key)) continue;
-      items.add({'app': appName, 'from': n.title, 'text': n.content});
+      if (text.isEmpty || !seen.add('$pkg|$title|$text')) continue;
+      items.add({'app': appName, 'from': title, 'text': text});
       if (items.length >= 15) break;
     }
     return items.isEmpty ? {'notifications': [], 'note': 'no new notifications'} : {'notifications': items};

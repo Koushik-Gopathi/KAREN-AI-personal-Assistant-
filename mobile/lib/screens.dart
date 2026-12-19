@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
-import 'package:notification_listener_service/notification_listener_service.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'assistant.dart';
@@ -63,7 +62,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       'mic': await Permission.microphone.isGranted,
       'contacts': await Permission.contacts.isGranted,
       'calendar': await Permission.calendarFullAccess.isGranted,
-      'notifications': await NotificationListenerService.isPermissionGranted(),
+      'notifications': await PhoneSkills.notificationsAllowed(),
       'battery': await BackgroundListening.batteryUnrestricted,
       'overlay': await Permission.systemAlertWindow.isGranted,
     };
@@ -235,7 +234,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
             () => _request(Permission.calendarFullAccess, 'Karen needs the calendar to read and add events.')),
         _permission('notifications', Icons.notifications_none, 'Notification access',
             'To read your notifications aloud (e.g. WhatsApp messages).', () async {
-          await NotificationListenerService.requestPermission();
+          await PhoneSkills.openNotificationAccess();
         }),
         _permission('overlay', Icons.open_in_new, 'Open apps from the background',
             "So “open WhatsApp” works while I'm in the background (Android calls it “display over other apps”).",
@@ -481,7 +480,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
           return (true, 'key works, \$${left.toStringAsFixed(2)} credit left');
         }),
       _timed('Notifications', () async {
-        if (!await NotificationListenerService.isPermissionGranted()) {
+        if (!await PhoneSkills.notificationsAllowed()) {
           return (false, 'access not given - allow it in Permissions above');
         }
         if (await PhoneSkills.notificationsWorking()) return (true, 'listener running');

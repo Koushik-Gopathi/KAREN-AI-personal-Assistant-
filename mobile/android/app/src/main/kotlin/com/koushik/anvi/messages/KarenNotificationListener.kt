@@ -17,6 +17,7 @@ class KarenNotificationListener : NotificationListener() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        running = this
         // Old messages and chat names go once per connection (and whenever Dart reads); not on every notification.
         MessageWork.run {
             try {
@@ -34,6 +35,7 @@ class KarenNotificationListener : NotificationListener() {
     }
 
     override fun onListenerDisconnected() {
+        running = null
         super.onListenerDisconnected()
         // The plugin asks to rebind its own class, which is no longer the declared service.
         try {
@@ -41,6 +43,11 @@ class KarenNotificationListener : NotificationListener() {
         } catch (e: Exception) {
             Log.w(TAG, "rebind failed", e)
         }
+    }
+
+    override fun onDestroy() {
+        if (running === this) running = null
+        super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -78,7 +85,12 @@ class KarenNotificationListener : NotificationListener() {
         }
     }
 
-    private companion object {
-        const val TAG = "KarenNotifications"
+    companion object {
+        private const val TAG = "KarenNotifications"
+
+        /** The listener while Android has it bound, else null. */
+        @Volatile
+        var running: KarenNotificationListener? = null
+            private set
     }
 }
