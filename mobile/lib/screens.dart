@@ -89,7 +89,6 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
 
   Future<void> _setBackground(bool on) async {
     if (!await BackgroundListening.set(on)) return _toast("Android didn't allow background listening");
-    if (on && !await BackgroundListening.batteryUnrestricted) await BackgroundListening.askBatteryUnrestricted();
     _checkPermissions();
   }
 

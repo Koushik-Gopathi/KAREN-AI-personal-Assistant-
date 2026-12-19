@@ -26,14 +26,17 @@ void main() {
       player = SpeechPlayer(phone)..onProblem = problems.add;
     });
 
-    test("a clip the player can't start is read by the phone's own voice, and the next ones still play", () async {
+    test("a reply the player can't start is read by the phone's own voice, and the next reply plays", () async {
       phone.refuse = 1;
       player
         ..add(SpeechClip('first', mp3))
         ..add(SpeechClip('second', mp3));
       await player.finished();
-      expect(phone.log, ['say first', 'play']);
+      expect(phone.log, ['say first', 'say second']);
       expect(problems, isEmpty);
+      player.add(SpeechClip('third', mp3));
+      await player.finished();
+      expect(phone.log.last, 'play');
     });
 
     test("words without a clip are read by the phone's own voice", () async {
@@ -133,6 +136,43 @@ void main() {
     test('another app taking the speaker part-way is not waited for forever', () async {
       position = () => const Duration(milliseconds: 500);
       expect(await speaker().play(mp3).timeout(const Duration(seconds: 3)), isFalse);
+      expect(calls.last, 'stop'); // so it doesn't resume by itself later
+    });
+  });
+
+  group('the microphone', () {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late List<MethodCall> calls;
+    setUp(() {
+      calls = [];
+      messenger.setMockMethodCallHandler(const MethodChannel('com.llfbandit.record/messages'), (call) async {
+        calls.add(call);
+        if (call.method == 'create') {
+          final id = call.arguments['recorderId'];
+          for (final name in ['events', 'eventsRecord']) {
+            messenger.setMockMethodCallHandler(MethodChannel('com.llfbandit.record/$name/$id'), (_) async => null);
+          }
+        }
+        if (call.method == 'startStream') await Future<void>.delayed(const Duration(milliseconds: 20));
+        return call.method == 'hasPermission' || call.method == 'isRecording' ? true : null;
+      });
+    });
+
+    test("opens without taking the speaker from Karen's own voice", () async {
+      final mic = MicListener();
+      expect(await mic.start(), isTrue);
+      final args = calls.firstWhere((c) => c.method == 'startStream').arguments as Map;
+      expect(args['audioInterruption'], 0); // AudioInterruption.NONE on Android
+      await mic.stop();
+    });
+
+    test('a stop while it is still opening leaves it closed', () async {
+      final mic = MicListener();
+      final opening = mic.start();
+      await mic.stop();
+      await opening;
+      expect(mic.running, isFalse);
+      expect(calls.last.method, 'stop');
     });
   });
 
@@ -142,19 +182,6 @@ void main() {
       final voice = Deepgram(AnviConfig()..deepgramKey = 'k',
           MockClient((_) async => ++asked == 1 ? http.Response('busy', 429) : http.Response.bytes([9], 200)));
       expect(await voice.speak('Hello there.'), [9]);
-    });
-
-    test('never asks for more than two sentences at once', () async {
-      var open = 0, most = 0;
-      final voice = Deepgram(AnviConfig()..deepgramKey = 'k', MockClient((_) async {
-        open++;
-        if (open > most) most = open;
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        open--;
-        return http.Response.bytes([9], 200);
-      }));
-      await Future.wait([for (var i = 0; i < 7; i++) voice.speak('Sentence $i.')]);
-      expect(most, 2);
     });
   });
 }

@@ -103,36 +103,16 @@ class Deepgram {
     return '';
   }
 
-  // A long reply asks for many sentences at once, and the voice service refuses too many together.
-  static const _atOnce = 2;
-  int _making = 0;
-  final _turns = Queue<Completer<void>>();
-
-  /// MP3 bytes for [text]; Telugu/Hindi use Sarvam AI, which needs a key.
+  /// MP3 bytes for [text] (see [cleanForSpeech]); Telugu/Hindi use Sarvam AI, which needs a key.
+  /// Gives up sooner than listening does: the phone's own voice can take over (see [SpeechPlayer]).
   Future<Uint8List> speak(String text) async {
-    if (_making >= _atOnce) {
-      final turn = Completer<void>();
-      _turns.add(turn);
-      await turn.future; // handed over by the one that finished, so _making stays as it is
-    } else {
-      _making++;
-    }
-    try {
-      return await _speak(text);
-    } finally {
-      _turns.isEmpty ? _making-- : _turns.removeFirst().complete();
-    }
-  }
-
-  // Gives up sooner than listening does: the phone's own voice can take over (see [SpeechPlayer]).
-  Future<Uint8List> _speak(String text) async {
     final lang = indicLanguage(text);
     if (lang.isNotEmpty) {
       final r = await _withRetry(() => client
           .post(Uri.parse('https://api.sarvam.ai/text-to-speech'),
               headers: {'api-subscription-key': cfg.sarvamKey, 'Content-Type': 'application/json'},
               body: jsonEncode({
-                'text': cleanForSpeech(text),
+                'text': text,
                 'language_code': lang,
                 'model': 'bulbul:v3',
                 'speaker': 'priya',
@@ -145,7 +125,7 @@ class Deepgram {
     final r = await _withRetry(() => client
         .post(Uri.https('api.deepgram.com', '/v1/speak', {'model': Store.instance.voice}),
             headers: {'Authorization': 'Token ${cfg.deepgramKey}', 'Content-Type': 'application/json'},
-            body: jsonEncode({'text': cleanForSpeech(text)}))
+            body: jsonEncode({'text': text}))
         .timeout(const Duration(seconds: 12)), attempts: 2);
     if (r.statusCode != 200) throw AnviError('voice failed (${r.statusCode})');
     return r.bodyBytes;
@@ -165,6 +145,29 @@ class Deepgram {
     t = t.replaceAll(RegExp(r'₹\s?'), rupees);
     t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
     return t.length > 1900 ? t.substring(0, 1900) : t;
+  }
+}
+
+/// Runs at most [limit] jobs at once; the rest wait their turn, in order.
+class AtMost {
+  final int limit;
+  int _running = 0;
+  final _waiting = Queue<Completer<void>>();
+  AtMost(this.limit);
+
+  Future<T> run<T>(Future<T> Function() job) async {
+    if (_running >= limit) {
+      final turn = Completer<void>();
+      _waiting.add(turn);
+      await turn.future; // handed over by the job that finished, so _running stays as it is
+    } else {
+      _running++;
+    }
+    try {
+      return await job();
+    } finally {
+      _waiting.isEmpty ? _running-- : _waiting.removeFirst().complete();
+    }
   }
 }
 
@@ -196,7 +199,15 @@ class MicListener {
 
   bool get running => _sub != null;
 
-  Future<bool> start() async {
+  /// Someone is in the middle of saying something.
+  bool get hearing => _speaking;
+
+  // One at a time: a stop while the mic is still opening must not leave it open.
+  final _oneAtATime = AtMost(1);
+  Future<bool> start() => _oneAtATime.run(_start);
+  Future<void> stop() => _oneAtATime.run(_stop);
+
+  Future<bool> _start() async {
     if (_sub != null) return true;
     if (!await _recorder.hasPermission()) return false;
     final stream = await _recorder.startStream(const RecordConfig(
@@ -207,6 +218,8 @@ class MicListener {
       noiseSuppress: true,
       autoGain: true,
       // voiceRecognition keeps the phone in normal audio mode, so replies play on the loudspeaker
+      // never take the speaker: the mic opens just as a reply starts, and by default that stops the reply
+      audioInterruption: AudioInterruptionMode.none,
       androidConfig: AndroidRecordConfig(audioSource: AndroidAudioSource.voiceRecognition),
     ));
     _reset();
@@ -214,7 +227,7 @@ class MicListener {
     return true;
   }
 
-  Future<void> stop() async {
+  Future<void> _stop() async {
     final sub = _sub;
     _sub = null;
     await sub?.cancel();
@@ -378,6 +391,7 @@ class PhoneSpeaker implements Speaker {
         } else if (at == Duration.zero && still.elapsed >= startWait) {
           fail(AnviError("the phone didn't let me use the speaker"));
         } else if (at > Duration.zero && still.elapsed >= stallWait) {
+          _player.stop().catchError((_) {}); // or it resumes by itself when the other app is done
           finish(false);
         }
       });
@@ -418,13 +432,14 @@ class PhoneSpeaker implements Speaker {
   Future<bool> get silenced async => await FlutterVolumeController.getVolume(stream: AudioStream.music) == 0;
 }
 
-/// Says clips in order. A clip the cloud voice or the player fails on is read by the phone's own voice,
-/// and what can't be said at all goes to [onProblem]: Karen never just shows a reply in silence.
+/// Says clips in order. A clip the cloud voice failed on is read by the phone's own voice, as is the rest of
+/// a reply the player can't start (Android may refuse it while Karen is off screen). What can't be said at all goes to [onProblem]: Karen never just shows a reply in silence.
 class SpeechPlayer {
   final Speaker speaker;
   final _queue = <SpeechClip>[];
   bool playing = false;
   int _run = 0; // stop() moves it on, which ends the loop that was speaking
+  bool _refused = false; // the player failed in this reply: trying it again would pause before each sentence
   Completer<void>? _idle;
   void Function()? onStart;
   void Function(String)? onProblem;
@@ -441,6 +456,7 @@ class SpeechPlayer {
   Future<void> _speakQueue() async {
     playing = true;
     final run = ++_run;
+    _refused = false;
     _warnIfSilenced();
     while (_queue.isNotEmpty) {
       onStart?.call();
@@ -455,15 +471,14 @@ class SpeechPlayer {
 
   Future<bool> _speak(SpeechClip clip, int run) async {
     final audio = clip.audio;
-    if (audio != null) {
+    if (audio != null && !_refused) {
       try {
         final finished = await speaker.play(audio);
         Diag.clipsPlayed++;
         return finished;
       } catch (e) {
-        Diag.clipsFailed++;
-        Diag.lastError = '$e';
-        Diag.lastErrorAt = DateTime.now();
+        _refused = true;
+        Diag.clipFailed(e);
       }
     }
     if (run != _run) return false;

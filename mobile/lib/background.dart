@@ -33,6 +33,7 @@ class BackgroundListening {
   static Future<bool> set(bool on) async {
     if (on) {
       if (!await start(Store.instance.wakeWord)) return false;
+      if (!await batteryUnrestricted) await askBatteryUnrestricted(); // or Android stops it after a while
     } else {
       await stop();
     }

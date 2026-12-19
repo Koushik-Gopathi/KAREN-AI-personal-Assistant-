@@ -15,7 +15,9 @@ import 'package:http/testing.dart';
 import 'fake_speaker.dart';
 
 class FakeMic extends MicListener {
-  bool on = false;
+  bool on = false, hearingSomeone = false;
+  @override
+  bool get hearing => hearingSomeone;
   @override
   bool get running => on;
   @override
@@ -31,6 +33,7 @@ void main() {
   late String reply;
   late int voiceStatus;
   Completer<void>? thinking;
+  late int voicesOpen, mostVoices;
 
   setUp(() {
     phone = FakeSpeaker();
@@ -38,6 +41,7 @@ void main() {
     reply = 'It is sunny today.';
     voiceStatus = 200;
     thinking = null;
+    voicesOpen = mostVoices = 0;
     Store.instance
       ..sounds = false
       ..backgroundListening = false;
@@ -53,6 +57,9 @@ void main() {
         speaker: phone,
         client: MockClient.streaming((request, _) async {
           if (request.url.host == 'api.deepgram.com') {
+            if (++voicesOpen > mostVoices) mostVoices = voicesOpen;
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+            voicesOpen--;
             return http.StreamedResponse(Stream.value([1, 2, 3]), voiceStatus);
           }
           if (!request.url.path.endsWith('/chat/completions')) return http.StreamedResponse(const Stream.empty(), 404);
@@ -85,12 +92,21 @@ void main() {
     k.dispose();
   });
 
-  test('a reply with code says the sentence before it, not the code', () async {
+  test('a long reply asks for two sentences at a time, and says them all', () async {
+    reply = [for (var i = 1; i < 8; i++) 'This is sentence number $i of the answer.'].join(' ');
+    final k = karen();
+    await k.ask('tell me everything');
+    expect(mostVoices, 2);
+    expect(phone.log, List.filled(7, 'play'));
+    k.dispose();
+  });
+
+  test('a reply with code says the words around it, not the code', () async {
     voiceStatus = 402;
-    reply = 'Here is a small script.\n```python hello.py\nprint("hi")\n```';
+    reply = 'Here is a small script.\n```python hello.py\nprint("hi")\n```\nRun it with Python.';
     final k = karen();
     await k.ask('write hello world');
-    expect(phone.log, ['say Here is a small script.']);
+    expect(phone.log, ['say Here is a small script. Run it with Python.']);
     expect(k.code.single.filename, 'hello.py');
     k.dispose();
   });
@@ -126,6 +142,33 @@ void main() {
     expect(mic.on, isTrue);
     await k.pause();
     expect(mic.on, isFalse);
+    k.dispose();
+  });
+
+  test('background listening turned off while off screen: the mic stays off, however the turn ends', () async {
+    Store.instance.backgroundListening = true;
+    final k = karen();
+    await k.listen();
+    await k.pause();
+    expect(mic.on, isTrue);
+    Store.instance.backgroundListening = false; // what the voice command does, in the middle of a turn
+    await k.ask('stop listening in the background');
+    expect(phone.log, ['play']);
+    expect(mic.on, isFalse);
+    await k.goToSleep();
+    expect(mic.on, isFalse);
+    await k.resume();
+    expect(mic.on, isTrue);
+    k.dispose();
+  });
+
+  testWidgets('a request being spoken as the two minutes end is not cut off', (tester) async {
+    final k = karen();
+    await k.listen();
+    await tester.pump(const Duration(seconds: 119));
+    mic.hearingSomeone = true;
+    await tester.pump(const Duration(seconds: 3));
+    expect(k.awake, isTrue);
     k.dispose();
   });
 

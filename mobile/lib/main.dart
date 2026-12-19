@@ -350,7 +350,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             anvi.resume();
           }
         });
-      } else if (anvi.paused) {
+      } else {
         anvi.resume();
       }
       anvi.tools.pc.refreshToolDefs();

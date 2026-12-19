@@ -12,6 +12,17 @@ class Diag {
   static int bargeIns = 0;
   static int echoesIgnored = 0;
 
+  static void error(Object e) {
+    lastError = '$e';
+    lastErrorAt = DateTime.now();
+  }
+
+  /// A sentence the cloud voice or the player failed on.
+  static void clipFailed(Object e) {
+    clipsFailed++;
+    error(e);
+  }
+
   static String ago(DateTime? t) {
     if (t == null) return 'never';
     final s = DateTime.now().difference(t).inSeconds;
