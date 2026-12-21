@@ -58,6 +58,13 @@ class ScreenTextTest {
     }
 
     @Test
+    fun `a bank's website is refused when Chrome lists its address bar after a long page`() {
+        val page = Array(40) { "Paragraph $it of the offers page" }
+        assertEquals(ScreenResult.PRIVATE, read(*page, "Open the home page", "netbanking.hdfcbank.com/offers", app = "com.android.chrome").problem)
+        assertNull(read(*page, "Open the home page", "en.wikipedia.org/wiki/Bank", app = "com.android.chrome").problem)
+    }
+
+    @Test
     fun `repeats are removed`() {
         assertEquals("Send\nThe quick brown fox jumps\nSend",
             read("Send", "Send", "The quick brown fox jumps", "Send", "The quick brown fox jumps").text)
