@@ -83,16 +83,27 @@
             android:name="com.koushik.anvi.screen.ScreenReadService"
             android:exported="false"
             android:process=":screen" />
-        <!-- reads notifications aloud, and keeps messages from Chosen chats (user grants "Notification access") -->
+        <!-- reads notifications aloud, and keeps messages from Chosen chats (user grants "Notification access");
+             Android keeps it running, so it has a small process of its own, without Flutter, which also owns
+             the saved messages -->
         <service
             android:label="Karen notifications"
             android:name="com.koushik.anvi.messages.KarenNotificationListener"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
-            android:exported="true">
+            android:exported="true"
+            android:process=":messages">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <service
+            android:name="com.koushik.anvi.messages.MessagesService"
+            android:exported="false"
+            android:process=":messages" />
+        <!-- lets the Dart VM shut down with Karen's engine when she is closed, instead of staying in memory -->
+        <meta-data
+            android:name="io.flutter.embedding.android.LeakVM"
+            android:value="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A stand-in for WhatsApp on an emulator: posts chat notifications with a reply button, and logs replies. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.whatsapp" android:versionCode="1" android:versionName="test">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application android:label="Fake WhatsApp">
+        <receiver android:name=".Post" android:exported="true" />
+        <receiver android:name=".Reply" android:exported="false" />
+    </application>
+</manifest>

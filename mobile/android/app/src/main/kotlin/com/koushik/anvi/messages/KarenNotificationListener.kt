@@ -1,24 +1,27 @@
 package com.koushik.anvi.messages
 
+import android.app.Notification
 import android.content.ComponentName
+import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
-import notification.listener.service.NotificationListener
-import notification.listener.service.NotificationUtils
 
 /**
- * The plugin's notification listener (which feeds `read_notifications`), plus native capture: messages
- * from Chosen chats and email senders go straight into [MessageStore], so they are kept even when no
- * Flutter engine is running (after a reboot or a swipe-away). Notifications are read on the main
- * thread; the store is written on [MessageWork]'s thread.
+ * Karen's notification listener, in the small `:messages` process with no Flutter in it: Android keeps a
+ * listener running all the time, and in Karen's app it would keep all of her in memory with it.
+ *
+ * Messages from Chosen chats and email senders go straight into [MessageStore], so they are kept whether or
+ * not Karen's app is running (after a reboot or a swipe-away). The words of recent notifications are kept in
+ * memory for "read my notifications". Karen's app reaches all of this through [MessagesService].
+ * Notifications are read on the main thread; the store is written on [MessageWork]'s thread.
  */
-class KarenNotificationListener : NotificationListener() {
+class KarenNotificationListener : NotificationListenerService() {
     private val filter = MessageFilter(clock = System::currentTimeMillis)
 
     override fun onListenerConnected() {
         super.onListenerConnected()
         running = this
-        // Old messages and chat names go once per connection (and whenever Dart reads); not on every notification.
+        // Old messages and chat names go once per connection (and whenever Karen reads); not on every notification.
         MessageWork.run {
             try {
                 MessageStore.get(this).prune(filter.retentionCutoff())
@@ -37,7 +40,6 @@ class KarenNotificationListener : NotificationListener() {
     override fun onListenerDisconnected() {
         running = null
         super.onListenerDisconnected()
-        // The plugin asks to rebind its own class, which is no longer the declared service.
         try {
             requestRebind(ComponentName(this, KarenNotificationListener::class.java))
         } catch (e: Exception) {
@@ -51,19 +53,37 @@ class KarenNotificationListener : NotificationListener() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        super.onNotificationPosted(sbn)
+        try {
+            recent.add(seen(sbn))
+        } catch (e: Exception) {
+            Log.w(TAG, "reading a notification failed", e)
+        }
         capture(sbn)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        super.onNotificationRemoved(sbn)
         ReplyActions.release(sbn.key)
+    }
+
+    /** The recent notifications (newest first), then the ones on the phone now, as `activeNotifications` sends them. */
+    fun seenNow(): List<Map<String, Any?>> =
+        recent.list() + (activeNotifications ?: emptyArray()).map { seen(it).toMap() }
+
+    private fun seen(sbn: StatusBarNotification): SeenNotification {
+        val extras = sbn.notification.extras
+        return SeenNotification(
+            packageName = sbn.packageName,
+            title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+            content = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.take(RecentNotifications.MAX_TEXT),
+            onGoing = sbn.isOngoing,
+            postTime = sbn.postTime,
+        )
     }
 
     private fun capture(sbn: StatusBarNotification) {
         val app = MessageFilter.APPS[sbn.packageName] ?: return
         val posted = try {
-            val reply = if (app == "whatsapp") NotificationUtils.getQuickReplyAction(sbn.notification, sbn.packageName) else null
+            val reply = if (app == "whatsapp") ReplyAction.find(sbn.notification) else null
             Pair(NotificationReader.read(sbn, reply?.let { sbn.key }), reply)
         } catch (e: Exception) {
             Log.w(TAG, "reading a notification failed", e)
@@ -88,9 +108,11 @@ class KarenNotificationListener : NotificationListener() {
     companion object {
         private const val TAG = "KarenNotifications"
 
-        /** The listener while Android has it bound, else null. */
+        /** The listener while Android has it bound, else null. Only set in the `:messages` process. */
         @Volatile
         var running: KarenNotificationListener? = null
             private set
+
+        private val recent = RecentNotifications()
     }
 }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import com.koushik.anvi.messages.MessageWork
 import com.koushik.anvi.messages.MessagesChannel
 import com.koushik.anvi.messages.NotificationAccess
 import com.koushik.anvi.screen.ScreenChannel
@@ -28,6 +29,9 @@ class MainActivity : FlutterActivity() {
         /** Set from Dart: true while background listening or Karen's icon is on. */
         @Volatile
         var keepAlive = false
+
+        /** The phone's own voice, for Karen's one engine. */
+        private var voice: PhoneVoice? = null
     }
 
     private var channel: MethodChannel? = null
@@ -48,7 +52,10 @@ class MainActivity : FlutterActivity() {
     override fun shouldDestroyEngineWithHost(): Boolean = !keepAlive
 
     override fun onDestroy() {
-        if (!keepAlive) FlutterEngineCache.getInstance().remove(ENGINE_ID)
+        if (!keepAlive) {
+            FlutterEngineCache.getInstance().remove(ENGINE_ID)
+            voice?.shutdown()
+        }
         super.onDestroy()
     }
 
@@ -65,8 +72,13 @@ class MainActivity : FlutterActivity() {
                         keepAlive = call.arguments == true
                         result.success(null)
                     }
-                    "notificationStatus" -> result.success(NotificationAccess.status(this))
-                    "activeNotifications" -> result.success(NotificationAccess.active())
+                    // these two ask the :messages process, off the main thread
+                    "notificationStatus" -> MessageWork.run({ NotificationAccess.status(applicationContext) }) {
+                        result.success(it.getOrDefault("not_started"))
+                    }
+                    "activeNotifications" -> MessageWork.run({ NotificationAccess.active(applicationContext) }) {
+                        result.success(it.getOrNull())
+                    }
                     "rebindNotifications" -> result.success(NotificationAccess.rebind(this))
                     "openNotificationAccess" -> result.success(NotificationAccess.openSettings(this))
                     else -> result.notImplemented()
@@ -74,6 +86,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         MessagesChannel.attach(flutterEngine.dartExecutor.binaryMessenger, this)
+        (voice ?: PhoneVoice(this).also { voice = it }).attach(flutterEngine.dartExecutor.binaryMessenger)
         ScreenChannel.attach(flutterEngine.dartExecutor.binaryMessenger, this)
         val shared = readShare(intent)
         if (reusedEngine && shared != null) {

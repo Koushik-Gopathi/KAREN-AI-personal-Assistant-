@@ -46,6 +46,16 @@ void main() {
     ]);
   });
 
+  test('one already cleared from the shade is read too, and one still showing is read once', () async {
+    // Android's listener answers with the recent notifications first (newest first), then the ones showing.
+    active = [whatsapp('Amma', 'call me'), whatsapp('Rahul', 'lab record due Friday'), whatsapp('Amma', 'call me')];
+    final r = await PhoneSkills.readNotifications('');
+    expect(r['notifications'], [
+      {'app': 'WhatsApp', 'from': 'Amma', 'text': 'call me'},
+      {'app': 'WhatsApp', 'from': 'Rahul', 'text': 'lab record due Friday'},
+    ]);
+  });
+
   test('a notification without text does not stop the others being read', () async {
     active = [whatsapp('Photo', null), whatsapp('Amma', 'call me')];
     final r = await PhoneSkills.readNotifications('whatsapp');

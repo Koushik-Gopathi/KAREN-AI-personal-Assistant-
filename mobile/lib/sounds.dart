@@ -71,31 +71,31 @@ class Sounds {
         samples[start + i] += sin(phase) * volume * attack * decay;
       }
     }
-    final pcm = ByteData(samples.length * 2);
+    // the WAV is built in one buffer: the header, then the samples
+    final dataLength = samples.length * 2;
+    final wav = ByteData(44 + dataLength);
     for (var i = 0; i < samples.length; i++) {
-      pcm.setInt16(i * 2, (samples[i].clamp(-1.0, 1.0) * 32767).round(), Endian.little);
+      wav.setInt16(44 + i * 2, (samples[i].clamp(-1.0, 1.0) * 32767).round(), Endian.little);
     }
-    final header = ByteData(44);
     void ascii(int at, String s) {
       for (var i = 0; i < s.length; i++) {
-        header.setUint8(at + i, s.codeUnitAt(i));
+        wav.setUint8(at + i, s.codeUnitAt(i));
       }
     }
 
-    final dataLength = pcm.lengthInBytes;
     ascii(0, 'RIFF');
-    header.setUint32(4, 36 + dataLength, Endian.little);
+    wav.setUint32(4, 36 + dataLength, Endian.little);
     ascii(8, 'WAVE');
     ascii(12, 'fmt ');
-    header.setUint32(16, 16, Endian.little);
-    header.setUint16(20, 1, Endian.little);
-    header.setUint16(22, 1, Endian.little);
-    header.setUint32(24, _rate, Endian.little);
-    header.setUint32(28, _rate * 2, Endian.little);
-    header.setUint16(32, 2, Endian.little);
-    header.setUint16(34, 16, Endian.little);
+    wav.setUint32(16, 16, Endian.little);
+    wav.setUint16(20, 1, Endian.little);
+    wav.setUint16(22, 1, Endian.little);
+    wav.setUint32(24, _rate, Endian.little);
+    wav.setUint32(28, _rate * 2, Endian.little);
+    wav.setUint16(32, 2, Endian.little);
+    wav.setUint16(34, 16, Endian.little);
     ascii(36, 'data');
-    header.setUint32(40, dataLength, Endian.little);
-    return Uint8List.fromList([...header.buffer.asUint8List(), ...pcm.buffer.asUint8List()]);
+    wav.setUint32(40, dataLength, Endian.little);
+    return wav.buffer.asUint8List();
   }
 }

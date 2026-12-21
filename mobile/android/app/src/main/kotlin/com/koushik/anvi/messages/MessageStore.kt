@@ -8,9 +8,9 @@ import java.io.File
 
 /**
  * Kept messages, the chats seen (names only, for the last 7 days), the Chosen chats and the names the
- * user goes by, in a SQLite file under noBackupFilesDir, so none of it goes to cloud backup. Shared by
- * the notification listener and the `karen/messages` channel, which run in the same process; both call
- * it from [MessageWork]'s thread, never the main one.
+ * user goes by, in a SQLite file under noBackupFilesDir, so none of it goes to cloud backup. Only the
+ * `:messages` process opens it (the notification listener and [MessagesService]), so two processes never
+ * write to it; both call it from [MessageWork]'s thread, never the main one.
  */
 class MessageStore private constructor(context: Context) : SQLiteOpenHelper(
     context, File(context.noBackupFilesDir, "karen_messages.db").absolutePath, null, 2,

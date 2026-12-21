@@ -6,7 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
-import 'package:flutter_tts/flutter_tts.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:http/http.dart' as http;
 import 'package:record/record.dart';
@@ -287,23 +287,26 @@ class MicListener {
     if (_speaking && (_silenceMs >= endSilence || _speechMs > maxLength)) {
       final tooShort = _totalVoicedMs < (strict ? 350 : 250);
       final tooLong = asleep && _speechMs > maxLength;
-      final pcm = Uint8List(_bytes);
-      var offset = 0;
+      // the take goes straight into a WAV, after room for its header: no second copy of it
+      final wav = Uint8List(44 + _bytes);
+      var offset = 44;
       for (final c in _chunks) {
-        pcm.setAll(offset, c);
+        wav.setAll(offset, c);
         offset += c.length;
       }
       _reset();
       if (!tooShort && !tooLong) {
-        onUtterance?.call(_wav(pcm));
+        onUtterance?.call(_wav(wav));
       } else {
         onFalseStart?.call();
       }
     }
   }
 
-  static Uint8List _wav(Uint8List pcm) {
-    final header = ByteData(44);
+  /// Writes the WAV header into the first 44 bytes of [wav], which holds the 16-bit samples after them.
+  static Uint8List _wav(Uint8List wav) {
+    final pcmLength = wav.length - 44;
+    final header = ByteData.sublistView(wav, 0, 44);
     void ascii(int at, String s) {
       for (var i = 0; i < s.length; i++) {
         header.setUint8(at + i, s.codeUnitAt(i));
@@ -311,7 +314,7 @@ class MicListener {
     }
 
     ascii(0, 'RIFF');
-    header.setUint32(4, 36 + pcm.length, Endian.little);
+    header.setUint32(4, 36 + pcmLength, Endian.little);
     ascii(8, 'WAVE');
     ascii(12, 'fmt ');
     header.setUint32(16, 16, Endian.little);
@@ -322,8 +325,8 @@ class MicListener {
     header.setUint16(32, 2, Endian.little);
     header.setUint16(34, 16, Endian.little);
     ascii(36, 'data');
-    header.setUint32(40, pcm.length, Endian.little);
-    return Uint8List.fromList([...header.buffer.asUint8List(), ...pcm]);
+    header.setUint32(40, pcmLength, Endian.little);
+    return wav;
   }
 }
 
@@ -358,15 +361,18 @@ class PhoneSpeaker implements Speaker {
   /// How long a clip may take to start, and how long it may stand still once started.
   final Duration startWait, stallWait;
   final _player = AudioPlayer();
-  final _tts = FlutterTts();
+  final PhoneVoice _voice;
   Completer<bool>? _current;
 
-  PhoneSpeaker({this.startWait = const Duration(seconds: 4), this.stallWait = const Duration(seconds: 10)}) {
+  PhoneSpeaker(
+      {this.startWait = const Duration(seconds: 4),
+      this.stallWait = const Duration(seconds: 10),
+      Duration voiceIdle = const Duration(seconds: 30)})
+      : _voice = PhoneVoice(idle: voiceIdle) {
     _player.setAudioContext(AudioContextConfig(
       route: AudioContextConfigRoute.speaker,
       focus: AudioContextConfigFocus.gain,
     ).build());
-    _tts.awaitSpeakCompletion(true);
   }
 
   /// When Android refuses the speaker, or another app takes it, the player neither plays, completes nor
@@ -406,23 +412,14 @@ class PhoneSpeaker implements Speaker {
   }
 
   @override
-  Future<void> say(String text) async {
-    final lang = Deepgram.indicLanguage(text);
-    final available = await _tts.isLanguageAvailable(lang.isEmpty ? 'en-US' : lang).timeout(startWait * 2);
-    if (available != true && lang.isNotEmpty) {
-      throw AnviError('no ${lang.startsWith('te') ? 'Telugu' : 'Hindi'} voice installed on this phone');
-    }
-    if (available == true) await _tts.setLanguage(lang.isEmpty ? 'en-US' : lang);
-    // after an error the plugin never answers, so allow a slow reading speed and then move on
-    await _tts.speak(text).timeout(Duration(seconds: 10 + text.length ~/ 6));
-  }
+  Future<void> say(String text) => _voice.say(text, Deepgram.indicLanguage(text));
 
   @override
   Future<void> stop() async {
     final current = _current;
     if (current != null && !current.isCompleted) current.complete(false);
     await _player.stop();
-    await _tts.stop();
+    await _voice.stop();
   }
 
   @override
@@ -430,6 +427,47 @@ class PhoneSpeaker implements Speaker {
 
   @override
   Future<bool> get silenced async => await FlutterVolumeController.getVolume(stream: AudioStream.music) == 0;
+}
+
+/// The phone's own voice (Android's text-to-speech), over the `karen/voice` channel. Its engine is a second app
+/// that stays in memory while Karen holds it, so it is started by the first line and let go after [idle] with
+/// nothing to say.
+class PhoneVoice {
+  static const _channel = MethodChannel('karen/voice');
+  static const _failed = "I couldn't speak that: the phone's voice failed";
+  final Duration idle;
+  Timer? _close;
+
+  PhoneVoice({this.idle = const Duration(seconds: 30)});
+
+  /// Reads [text] in [lang] (a code such as te-IN; empty for English). Throws [AnviError] when it can't.
+  Future<void> say(String text, String lang) async {
+    _close?.cancel();
+    try {
+      // the engine may need a moment to start, and a slow reading speed is allowed for; then move on
+      await _channel
+          .invokeMethod('say', {'text': text, 'lang': lang})
+          .timeout(Duration(seconds: 15 + text.length ~/ 6));
+    } on PlatformException catch (e) {
+      if (e.code == 'no_voice') {
+        throw AnviError('no ${lang.startsWith('te') ? 'Telugu' : 'Hindi'} voice installed on this phone');
+      }
+      throw AnviError(_failed);
+    } on TimeoutException {
+      throw AnviError(_failed);
+    } on MissingPluginException {
+      throw AnviError(_failed);
+    } finally {
+      _close = Timer(idle, () => _channel.invokeMethod('shutdown').catchError((_) => null));
+    }
+  }
+
+  /// Stops the line being read (an engine that isn't running isn't started for it).
+  Future<void> stop() async {
+    try {
+      await _channel.invokeMethod('stop');
+    } catch (_) {}
+  }
 }
 
 /// Says clips in order. A clip the cloud voice failed on is read by the phone's own voice, as is the rest of

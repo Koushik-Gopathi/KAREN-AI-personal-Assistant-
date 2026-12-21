@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -27,21 +28,35 @@ class _Node {
 class _OrbState extends State<Orb> with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
   final _painter = _OrbPainter();
+  final _clock = Stopwatch()..start();
   Duration _last = Duration.zero;
+  Timer? _nap;
 
   @override
   void initState() {
     super.initState();
-    _ticker = createTicker((elapsed) {
-      final dt = ((elapsed - _last).inMicroseconds / 1e6).clamp(0.0, 0.05);
-      _last = elapsed;
-      _painter.step(elapsed.inMicroseconds / 1e6, dt, widget.mode(), widget.level());
-    })
-      ..start();
+    _ticker = createTicker((_) => _frame())..start();
+  }
+
+  void _frame() {
+    final now = _clock.elapsed;
+    final dt = ((now - _last).inMicroseconds / 1e6).clamp(0.0, 0.1);
+    _last = now;
+    final mode = widget.mode();
+    _painter.step(now.inMicroseconds / 1e6, dt, mode, widget.level());
+    // Asleep the orb moves slowly, so about 20 frames a second look the same, and between them nothing is
+    // drawn at all. The ticker is off while Karen is hidden, so no naps are taken then either.
+    if (mode == OrbMode.sleep) {
+      _ticker.stop();
+      _nap = Timer(const Duration(milliseconds: 48), () {
+        if (mounted) _ticker.start();
+      });
+    }
   }
 
   @override
   void dispose() {
+    _nap?.cancel();
     _ticker.dispose();
     super.dispose();
   }

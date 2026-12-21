@@ -1,6 +1,8 @@
 // Karen never shows a reply in silence: what the speaker does when the cloud voice, Android or the phone's
 // own voice lets her down.
 import 'dart:async';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:anvi/config.dart';
 import 'package:anvi/voice.dart';
@@ -140,15 +142,77 @@ void main() {
     });
   });
 
+  // Android's own voice engine is a second app: Karen starts it for a line and lets it go when she is quiet.
+  group("the phone's own voice", () {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const voice = MethodChannel('karen/voice');
+    late List<String> calls;
+    late bool hasTelugu;
+    setUp(() {
+      calls = [];
+      hasTelugu = true;
+      messenger.setMockMethodCallHandler(const MethodChannel('xyz.luan/audioplayers.global'), (_) async => 1);
+      messenger.setMockMethodCallHandler(const MethodChannel('xyz.luan/audioplayers.global/events'), (_) async => null);
+      messenger.setMockMethodCallHandler(const MethodChannel('xyz.luan/audioplayers'), (call) async {
+        if (call.method == 'create') {
+          final events = MethodChannel('xyz.luan/audioplayers/events/${call.arguments['playerId']}');
+          messenger.setMockMethodCallHandler(events, (_) async => null);
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(voice, (call) async {
+        final lang = call.arguments is Map ? '${call.arguments['lang']}' : '';
+        calls.add(call.method == 'say' ? 'say $lang'.trim() : call.method);
+        if (call.method == 'say' && lang.startsWith('te') && !hasTelugu) {
+          throw PlatformException(code: 'no_voice');
+        }
+        return null;
+      });
+    });
+    tearDown(() => messenger.setMockMethodCallHandler(voice, null));
+
+    PhoneSpeaker speaker() => PhoneSpeaker(voiceIdle: const Duration(milliseconds: 80));
+
+    test('is not started until Karen first needs it', () async {
+      final phone = speaker();
+      await phone.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(calls.where((c) => c.startsWith('say') || c == 'shutdown'), isEmpty);
+      await phone.say('hello');
+      expect(calls.last, 'say');
+    });
+
+    test('is closed after a quiet spell, and started again for the next line', () async {
+      final phone = speaker();
+      await phone.say('one');
+      await phone.say('two');
+      expect(calls, ['say', 'say']); // still open between lines
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(calls.last, 'shutdown');
+      await phone.say('three');
+      expect(calls.last, 'say');
+    });
+
+    test('reads Telugu with a Telugu voice, and says so when the phone has none', () async {
+      final phone = speaker();
+      await phone.say('నమస్తే');
+      expect(calls.last, startsWith('say te'));
+      hasTelugu = false;
+      await expectLater(
+          phone.say('నమస్తే'), throwsA(isA<AnviError>().having((e) => e.message, 'message', contains('Telugu'))));
+    });
+  });
+
   group('the microphone', () {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     late List<MethodCall> calls;
+    late String recorder;
     setUp(() {
       calls = [];
       messenger.setMockMethodCallHandler(const MethodChannel('com.llfbandit.record/messages'), (call) async {
         calls.add(call);
         if (call.method == 'create') {
-          final id = call.arguments['recorderId'];
+          final id = recorder = call.arguments['recorderId'];
           for (final name in ['events', 'eventsRecord']) {
             messenger.setMockMethodCallHandler(MethodChannel('com.llfbandit.record/$name/$id'), (_) async => null);
           }
@@ -164,6 +228,38 @@ void main() {
       final args = calls.firstWhere((c) => c.method == 'startStream').arguments as Map;
       expect(args['audioInterruption'], 0); // AudioInterruption.NONE on Android
       await mic.stop();
+    });
+
+    // 100 ms of 16 kHz mono 16-bit sound: a loud tone, or silence
+    Uint8List chunk(bool loud) {
+      final data = ByteData(3200);
+      for (var i = 0; i < 1600; i++) {
+        data.setInt16(i * 2, loud ? (sin(i / 3) * 9000).round() : 0, Endian.little);
+      }
+      return data.buffer.asUint8List();
+    }
+
+    test('what was said comes out as a WAV of exactly what the mic heard', () async {
+      final mic = MicListener();
+      final takes = <Uint8List>[];
+      mic.onUtterance = takes.add;
+      await mic.start();
+      final heard = [for (var i = 0; i < 5; i++) chunk(true), for (var i = 0; i < 9; i++) chunk(false)];
+      for (final c in heard) {
+        await messenger.handlePlatformMessage('com.llfbandit.record/eventsRecord/$recorder',
+            const StandardMethodCodec().encodeSuccessEnvelope(c), (_) {});
+      }
+      await Future<void>.delayed(Duration.zero); // the last chunk reaches the listener
+      await mic.stop();
+
+      final wav = takes.single;
+      final header = ByteData.sublistView(wav, 0, 44);
+      expect(String.fromCharCodes(wav.sublist(0, 4)), 'RIFF');
+      expect(String.fromCharCodes(wav.sublist(8, 16)), 'WAVEfmt ');
+      expect(header.getUint32(4, Endian.little), wav.length - 8);
+      expect(header.getUint32(24, Endian.little), 16000);
+      expect(header.getUint32(40, Endian.little), 14 * 3200);
+      expect(wav.sublist(44), [for (final c in heard) ...c]);
     });
 
     test('a stop while it is still opening leaves it closed', () async {

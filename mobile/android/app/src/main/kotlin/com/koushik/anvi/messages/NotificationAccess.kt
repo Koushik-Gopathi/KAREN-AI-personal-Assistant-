@@ -1,6 +1,5 @@
 package com.koushik.anvi.messages
 
-import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
@@ -11,20 +10,24 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 
 /**
- * Whether Karen can read notifications, and the ones on the phone now.
- *
- * The plugin's own versions can't be used: its permission check is true when *any* listener of this app
- * was ever allowed (such as the one before [KarenNotificationListener]), and its Dart side crashes on
- * every active notification because a field it requires is never sent.
+ * Whether Karen can read notifications, and the ones on the phone now, for Karen's app (the listener itself
+ * runs in the `:messages` process). Only Karen's current listener counts as allowed, not one an older version
+ * declared.
  */
 object NotificationAccess {
     private fun component(context: Context) = ComponentName(context, KarenNotificationListener::class.java)
 
-    /** "off": not allowed by the user; "not_started": allowed, but Android hasn't bound it; or "running". */
+    /**
+     * "off": not allowed by the user; "not_started": allowed, but Android hasn't bound it; or "running".
+     * Asks the `:messages` process, so never call it on the main thread.
+     */
     fun status(context: Context): String = when {
         !allowed(context) -> "off"
-        KarenNotificationListener.running == null -> "not_started"
-        else -> "running"
+        else -> try {
+            MessagesService.call(context, "status") as? String ?: "not_started"
+        } catch (e: Exception) {
+            "not_started"
+        }
     }
 
     private fun allowed(context: Context): Boolean {
@@ -36,19 +39,14 @@ object NotificationAccess {
         return enabled.split(":").any { ComponentName.unflattenFromString(it) == component }
     }
 
-    /** The notifications on the phone now, or null when the listener isn't running. */
-    fun active(): List<Map<String, Any?>>? {
-        val posted = KarenNotificationListener.running?.activeNotifications ?: return null
-        return posted.map { sbn ->
-            val extras = sbn.notification.extras
-            mapOf(
-                "packageName" to sbn.packageName,
-                "title" to extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
-                "content" to extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
-                "onGoing" to sbn.isOngoing,
-                "postTime" to sbn.postTime,
-            )
-        }
+    /**
+     * The recent notifications (words only, newest first), then the ones on the phone now; null when the
+     * listener isn't running. Asks the `:messages` process, so never call it on the main thread.
+     */
+    fun active(context: Context): List<*>? = try {
+        MessagesService.call(context, "activeNotifications") as? List<*>
+    } catch (e: Exception) {
+        null
     }
 
     /** Android often leaves the listener unbound after an update, though it is still allowed: ask it to bind again. */

@@ -45,12 +45,10 @@ dependencies:
   android_intent_plus: ^6.1.0
   installed_apps: ^2.1.1
   flutter_contacts: ^2.1.0
-  notification_listener_service: ^1.0.0
   torch_light: ^1.1.0
   battery_plus: ^7.1.1
   flutter_volume_controller: ^2.0.2
   flutter_foreground_task: ^10.0.0
-  flutter_tts: ^4.2.5
   path_provider: ^2.1.6
   manage_calendar_events: ^2.2.0
   image_picker: ^1.2.3

@@ -8,8 +8,6 @@ import 'package:flutter_contacts/flutter_contacts.dart' show ContactProperty, Fl
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:installed_apps/installed_apps.dart';
 import 'package:manage_calendar_events/manage_calendar_events.dart';
-import 'package:notification_listener_service/notification_event.dart';
-import 'package:notification_listener_service/notification_listener_service.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:torch_light/torch_light.dart';
 
@@ -175,9 +173,6 @@ class PhoneSkills {
   }
 
   // --- notifications ----------------------------------------------------------------------
-  static final _recent = <ServiceNotificationEvent>[];
-  static StreamSubscription? _listening;
-
   static const _share = MethodChannel('karen/share');
 
   /// How long to wait for Android to start the listener.
@@ -201,16 +196,10 @@ class PhoneSkills {
 
   static Future<void> openNotificationAccess() => _share.invokeMethod('openNotificationAccess');
 
-  /// Keep the latest notifications while Karen runs (Android shows only the active ones otherwise).
+  /// Makes sure Android runs the listener. It keeps the words of recent notifications itself (Android shows only
+  /// the active ones), in its own small process, whether or not Karen is open.
   static Future<void> startNotificationListener() async {
     if (!await notificationsAllowed()) return;
-    try {
-      _listening ??= NotificationListenerService.notificationsStream.listen((e) {
-        if (e.hasRemoved == true || e.content.isEmpty) return;
-        _recent.add(e);
-        if (_recent.length > 60) _recent.removeAt(0);
-      });
-    } catch (_) {} // only the history is lost: the active ones can still be read
     await _ensureListenerRunning();
   }
 
@@ -249,6 +238,7 @@ class PhoneSkills {
       return {'error': "notification access is off. Tell the user to open Karen's settings and allow notification access."};
     }
     await startNotificationListener();
+    // the recent ones (newest first), then the ones on the phone now
     final active = await _share.invokeListMethod<Map>('activeNotifications');
     if (active == null) {
       return {
@@ -257,7 +247,6 @@ class PhoneSkills {
       };
     }
     final all = [
-      for (final n in _recent.reversed) (pkg: n.packageName, title: n.title, text: n.content, ongoing: n.onGoing),
       for (final n in active)
         (
           pkg: '${n['packageName'] ?? ''}',
