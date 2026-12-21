@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'chat_tools.dart';
 import 'config.dart';
 import 'message_tools.dart';
+import 'phone_assistant.dart';
 import 'phone_skills.dart';
 import 'planner_tools.dart';
 import 'screen_tools.dart';
@@ -79,9 +80,10 @@ final phoneTools = [
   ...MessageTools.tools,
   ...ChatTools.tools,
   ...ScreenTools.tools,
+  ...PhoneAssistantTools.tools,
 ];
 
-String toolStatus(String name, Map args) => name == ChatTools.name ? ChatTools.status(args) : name == ScreenTools.icon || name == ScreenTools.question ? ScreenTools.status(name, args) : PlannerTools.names.contains(name) ? PlannerTools.status(name) : MessageTools.names.contains(name) ? MessageTools.status(name) : PhoneSkills.names.contains(name) ? PhoneSkills.status(name, args) : switch (name) {
+String toolStatus(String name, Map args) => name == ChatTools.name ? ChatTools.status(args) : name == PhoneAssistantTools.name ? PhoneAssistantTools.status(args) : name == ScreenTools.icon || name == ScreenTools.question ? ScreenTools.status(name, args) : PlannerTools.names.contains(name) ? PlannerTools.status(name) : MessageTools.names.contains(name) ? MessageTools.status(name) : PhoneSkills.names.contains(name) ? PhoneSkills.status(name, args) : switch (name) {
       'web_search' => 'searching: ${args['query'] ?? ''}',
       'get_news' => 'checking the news',
       'get_weather' => 'checking the weather',
@@ -145,6 +147,7 @@ class Tools {
         default:
           if (name == ChatTools.name) return await ChatTools.run(args);
           if (name == ScreenTools.icon) return await ScreenTools.run(args);
+          if (name == PhoneAssistantTools.name) return await PhoneAssistantTools.run(args);
           if (PlannerTools.names.contains(name)) return await PlannerTools.run(name, args);
           if (MessageTools.names.contains(name)) return await MessageTools.run(name, args);
           if (PhoneSkills.names.contains(name)) return await PhoneSkills.run(name, args);

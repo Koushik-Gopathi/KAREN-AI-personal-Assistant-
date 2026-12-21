@@ -108,6 +108,7 @@ class ScreenTools {
             'tell_user': 'Open Karen and say "let me read the screen" to turn it on.',
           },
         'private' => {'error': 'this is a bank, payment or password app or page, which you never read; say so'},
+        'locked' => {'error': 'the phone is locked, and you never read the screen from the lock screen; say so'},
         _ => {'error': "there is no text you can read on this screen (maybe a picture, a video or a game); say so, don't guess"},
       };
 }

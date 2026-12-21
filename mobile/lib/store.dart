@@ -20,6 +20,7 @@ class Store {
   bool speakReplies = true;
   bool backgroundListening = false; // keeps listening in Recents / after swiping the app away; the biggest battery use
   bool screenIcon = false; // Karen's icon on top of other apps, until the user removes it
+  bool phoneAssistant = false; // Karen was the Phone's assistant when last seen, to tell if the phone switched it back
   bool bargeIn = true; // talking while Karen speaks interrupts her
   bool sounds = true;
   String brain = 'groq'; // groq | openrouter_free | openrouter
@@ -69,6 +70,7 @@ class Store {
       speakReplies = s['speak_replies'] ?? speakReplies;
       if ((s['version'] ?? 1) >= 2) backgroundListening = s['background_listening'] ?? backgroundListening;
       screenIcon = s['screen_icon'] ?? screenIcon;
+      phoneAssistant = s['phone_assistant'] ?? phoneAssistant;
       bargeIn = s['barge_in'] ?? bargeIn;
       sounds = s['sounds'] ?? sounds;
       brain = brains.containsKey(s['brain']) ? s['brain'] : brain;
@@ -100,6 +102,7 @@ class Store {
         'speak_replies': speakReplies,
         'background_listening': backgroundListening,
         'screen_icon': screenIcon,
+        'phone_assistant': phoneAssistant,
         'barge_in': bargeIn,
         'sounds': sounds,
         'brain': brain,

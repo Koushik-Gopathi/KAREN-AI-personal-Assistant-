@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karen as the Phone's assistant: see KarenAssistService -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:recognitionService="com.koushik.anvi.assist.AssistRecognitionService"
+    android:sessionService="com.koushik.anvi.assist.AssistSessionService"
+    android:supportsAssist="true" />

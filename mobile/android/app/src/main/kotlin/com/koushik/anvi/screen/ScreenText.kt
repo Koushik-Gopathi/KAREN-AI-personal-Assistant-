@@ -11,6 +11,7 @@ data class ScreenResult(val text: String = "", val cut: Boolean = false, val pro
         const val OFF = "off" // the user hasn't allowed reading the screen
         const val PRIVATE = "private" // a bank, UPI or password app, or a bank's website
         const val EMPTY = "empty" // no text: a photo, a video, a game
+        const val LOCKED = "locked" // the phone is locked: nobody else may use Karen to see the screen
     }
 }
 

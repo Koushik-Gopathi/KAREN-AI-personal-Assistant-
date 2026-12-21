@@ -28,6 +28,29 @@ class MainActivity : FlutterActivity() {
         /** Set from Dart: true while background listening or Karen's icon is on. */
         @Volatile
         var keepAlive = false
+
+        /** Karen's engine: the running one, or a new one. The assistant gesture starts it without her window. */
+        fun engine(context: Context): FlutterEngine {
+            FlutterEngineCache.getInstance().get(ENGINE_ID)?.let { return it }
+            val app = context.applicationContext
+            val engine = FlutterEngine(app)
+            val messenger = engine.dartExecutor.binaryMessenger
+            // before Dart starts, so that the long-press which started it reaches Dart
+            ScreenChannel.attach(messenger, app)
+            MessagesChannel.attach(messenger, app)
+            // until her window opens and takes this channel over (configureFlutterEngine)
+            MethodChannel(messenger, "karen/share").setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "keepAlive" -> keepAlive = call.arguments == true
+                    "takeShared" -> {}
+                    else -> return@setMethodCallHandler result.notImplemented()
+                }
+                result.success(null)
+            }
+            engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
+            FlutterEngineCache.getInstance().put(ENGINE_ID, engine)
+            return engine
+        }
     }
 
     private var channel: MethodChannel? = null
@@ -35,14 +58,8 @@ class MainActivity : FlutterActivity() {
     private var reusedEngine = false
 
     override fun provideFlutterEngine(context: Context): FlutterEngine {
-        FlutterEngineCache.getInstance().get(ENGINE_ID)?.let {
-            reusedEngine = true
-            return it
-        }
-        val engine = FlutterEngine(context.applicationContext)
-        engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
-        FlutterEngineCache.getInstance().put(ENGINE_ID, engine)
-        return engine
+        reusedEngine = FlutterEngineCache.getInstance().get(ENGINE_ID) != null
+        return engine(context)
     }
 
     override fun shouldDestroyEngineWithHost(): Boolean = !keepAlive

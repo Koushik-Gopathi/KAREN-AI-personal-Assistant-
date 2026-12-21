@@ -13,7 +13,8 @@ class ScreenText {
   /// The screen had more text than this.
   final bool cut;
 
-  /// Why there is no text: `off` (not allowed), `private` (a bank or password app) or `empty`.
+  /// Why there is no text: `off` (not allowed), `private` (a bank or password app), `empty`, or `locked` (Karen never
+  /// reads the screen from the lock screen).
   final String? problem;
   const ScreenText(this.text, {this.cut = false}) : problem = null;
   const ScreenText.none(String this.problem)
@@ -31,7 +32,8 @@ typedef ScreenAccess = ({bool supported, bool overlay, bool reading});
 
 /// Karen's icon on top of other apps.
 abstract class KarenIcon {
-  /// `tapped`, `readyTapped` (on "Response is ready") or `removed`.
+  /// `tapped`, `readyTapped` (on "Response is ready"), `removed`, or `pressed`: the assistant gesture, such as a
+  /// long-press, while Karen is the Phone's assistant. It goes through the same flow as a tap.
   set onEvent(void Function(String event) handler);
 
   /// False when Android doesn't allow it.
@@ -48,6 +50,9 @@ abstract class KarenIcon {
 
   /// Opens a settings page: `overlay`, `reading`, or `app` for "Allow restricted settings".
   Future<bool> openSettings(String page);
+
+  /// Karen is done with a long-press: Android's part of it is closed, and the screen text it brought forgotten.
+  Future<void> pressEnded();
 }
 
 class AndroidScreen implements ScreenReader, KarenIcon {
@@ -88,6 +93,8 @@ class AndroidScreen implements ScreenReader, KarenIcon {
 
   @override
   Future<void> hide() => _yes('hide');
+  @override
+  Future<void> pressEnded() => _yes('pressEnded');
   @override
   Future<void> state(String mode, {required bool ready}) => _yes('state', {'mode': mode, 'ready': ready});
 

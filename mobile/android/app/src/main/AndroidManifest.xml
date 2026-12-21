@@ -83,6 +83,36 @@
             android:name="com.koushik.anvi.screen.ScreenReadService"
             android:exported="false"
             android:process=":screen" />
+        <!-- the Phone's assistant, when the user picks Karen in Android's settings (she never picks herself). Android
+             keeps this running, so it has a tiny process of its own, without Flutter. Each long-press goes to the
+             session service, in the main process; the recognizer hands other apps' voice typing to the phone's own. -->
+        <service
+            android:name="com.koushik.anvi.assist.KarenAssistService"
+            android:exported="true"
+            android:label="Karen"
+            android:permission="android.permission.BIND_VOICE_INTERACTION"
+            android:process=":assistant">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/assistant" />
+        </service>
+        <service
+            android:name="com.koushik.anvi.assist.AssistSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <service
+            android:name="com.koushik.anvi.assist.AssistRecognitionService"
+            android:exported="true"
+            android:label="Karen"
+            android:process=":assistant">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
         <!-- reads notifications aloud, and keeps messages from Chosen chats (user grants "Notification access") -->
         <service
             android:label="Karen notifications"
@@ -117,6 +147,8 @@
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="whatsapp" /></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+        <!-- the phone's own speech recognizer, which other apps' voice typing goes to while Karen is the assistant -->
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

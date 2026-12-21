@@ -94,6 +94,12 @@ class LoggedScreen implements ScreenReader, KarenIcon {
 
   @override
   Future<bool> openSettings(String page) => real.openSettings(page);
+
+  @override
+  Future<void> pressEnded() async {
+    log('press ended');
+    await real.pressEnded();
+  }
 }
 
 class LoggedSpeaker implements Speaker {
