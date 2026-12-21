@@ -60,7 +60,7 @@ check "installing Karen changes nothing" '[ "$(holder)" = "$BEFORE" ] && [ -z "$
 echo "== listed in Android's settings, and picked there"
 a shell am start -a android.settings.VOICE_INPUT_SETTINGS >/dev/null; sleep 4
 echo "   the page that opens: $(ui | grep -oE 'text="[^"]+"' | head -8 | tr '\n' ' ')"
-on_screen Karen || { tap_text "Digital assistant app"; sleep 3; }
+on_screen Karen || { tap_text "Default digital assistant app" || tap_text "Digital assistant app"; sleep 3; }
 echo "   choices: $(ui | grep -oE 'text="[^"]+"' | tr '\n' ' ' | cut -c1-300)"
 check "Karen is in the list" 'on_screen Karen'
 tap_text Karen; sleep 3
@@ -107,11 +107,13 @@ sleep 6; press; wait_for "press ended" 40; logs | grep -E "read:|told"
 check "the page is refused as private, and none of it is sent" 'seen "read: problem private" && ! seen "Offer 1 on"'
 
 echo "== the lock screen"
+LOCK_WAS=$(a shell locksettings get-disabled | tr -d '\r') # an emulator often has no lock screen: give it the swipe one
+a shell locksettings set-disabled false
 a shell input keyevent KEYCODE_SLEEP; sleep 2; a shell input keyevent KEYCODE_WAKEUP; sleep 2
 echo "   locked: $(a shell dumpsys window | grep -oE 'mDreamingLockscreen=[a-z]+|isKeyguardShowing=[a-z]+|mKeyguardShowing=[a-z]+' | head -2 | tr '\n' ' ')"
 press; wait_for "press ended" 40; logs | grep -E "read:|told|said:|mic opened"
 check "she listens and answers, but doesn't read the screen" 'seen "mic opened: true" && seen "read: problem locked" && seen "said:"'
-a shell wm dismiss-keyguard; sleep 2
+a shell wm dismiss-keyguard; sleep 2; a shell locksettings set-disabled "$LOCK_WAS"
 
 echo "== back to the old assistant"
 a shell am start -a android.settings.VOICE_INPUT_SETTINGS >/dev/null; sleep 4
