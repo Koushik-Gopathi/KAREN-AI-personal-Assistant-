@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="screen_reader_label">Karen: read my screen</string>
+    <string name="screen_reader_description">When you tap Karen\'s icon and ask a question, she reads the text on your screen once to answer it. She never reads it on her own, can\'t tap or type, and leaves out passwords, codes and bank text. The text isn\'t kept.</string>
+</resources>

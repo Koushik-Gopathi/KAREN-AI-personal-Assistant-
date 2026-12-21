@@ -11,6 +11,7 @@ class FakeSpeaker implements Speaker {
   Object? voiceError;
   bool volumeIsZero = false;
   Completer<void>? hold; // clips keep playing until this completes
+  bool holdSay = false; // the phone's own voice waits for it too
 
   @override
   Future<bool> play(Uint8List mp3) async {
@@ -31,6 +32,7 @@ class FakeSpeaker implements Speaker {
   Future<void> say(String text) async {
     if (voiceError != null) throw voiceError!;
     log.add('say $text');
+    if (holdSay) await hold?.future;
   }
 
   @override

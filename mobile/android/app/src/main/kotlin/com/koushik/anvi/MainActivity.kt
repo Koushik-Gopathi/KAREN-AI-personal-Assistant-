@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.OpenableColumns
 import com.koushik.anvi.messages.MessagesChannel
 import com.koushik.anvi.messages.NotificationAccess
+import com.koushik.anvi.screen.ScreenChannel
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -24,7 +25,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val ENGINE_ID = "karen"
 
-        /** Set from Dart: true while background listening is on. */
+        /** Set from Dart: true while background listening or Karen's icon is on. */
         @Volatile
         var keepAlive = false
     }
@@ -73,6 +74,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         MessagesChannel.attach(flutterEngine.dartExecutor.binaryMessenger, this)
+        ScreenChannel.attach(flutterEngine.dartExecutor.binaryMessenger, this)
         val shared = readShare(intent)
         if (reusedEngine && shared != null) {
             channel?.invokeMethod("shared", shared) // Karen is already running: hand it over now

@@ -10,6 +10,8 @@ import 'brain.dart';
 import 'config.dart';
 import 'diag.dart';
 import 'orb.dart';
+import 'screen.dart';
+import 'screen_tools.dart';
 import 'sounds.dart';
 import 'store.dart';
 import 'tools.dart';
@@ -68,6 +70,8 @@ class Assistant extends ChangeNotifier {
   late final Tools tools = Tools(cfg, client);
   late final Brain brain = Brain(cfg, client, tools);
   final MicListener mic;
+  final ScreenReader screen;
+  final KarenIcon icon;
   final SpeechPlayer player;
 
   OrbMode mode = OrbMode.sleep;
@@ -90,10 +94,13 @@ class Assistant extends ChangeNotifier {
   bool _checkingWake = false;
   Timer? _errorTimer;
 
-  Assistant(this.cfg, {http.Client? client, MicListener? mic, Speaker? speaker})
+  Assistant(this.cfg, {http.Client? client, MicListener? mic, Speaker? speaker, ScreenReader? screen, KarenIcon? icon})
       : client = client ?? http.Client(),
         mic = mic ?? MicListener(),
+        screen = screen ?? AndroidScreen.instance,
+        icon = icon ?? AndroidScreen.instance,
         player = SpeechPlayer(speaker) {
+    this.icon.onEvent = _onIcon;
     player.onStart = () {
       if (mode == OrbMode.thinking) _setMode(OrbMode.speaking);
       _startBargeListening();
@@ -122,6 +129,7 @@ class Assistant extends ChangeNotifier {
 
   void _setMode(OrbMode m) {
     mode = m;
+    _syncIcon();
     notifyListeners();
   }
 
@@ -192,6 +200,7 @@ class Assistant extends ChangeNotifier {
   }
 
   Future<void> _afterTurn() async {
+    if (_iconTurn) return _endIconTurn();
     if (awake) {
       await listen();
     } else {
@@ -352,7 +361,7 @@ class Assistant extends ChangeNotifier {
 
   void _queueSpeech(String sentence, [Future<Uint8List> Function(String)? synth]) {
     final text = Deepgram.cleanForSpeech(sentence);
-    if (!Store.instance.speakReplies || !RegExp(r'[\w\u0900-\u097F\u0C00-\u0C7F]').hasMatch(text)) return;
+    if (_quiet || !Store.instance.speakReplies || !RegExp(r'[\w\u0900-\u097F\u0C00-\u0C7F]').hasMatch(text)) return;
     _clips.add(_clip(text, synth ?? deepgram.speak));
     _drain();
   }
@@ -374,7 +383,7 @@ class Assistant extends ChangeNotifier {
   }
 
   void _drain() {
-    if (!_release) return;
+    if (!_release || _quiet) return;
     final gen = _gen;
     while (_released < _clips.length) {
       final clip = _clips[_released++];
@@ -390,8 +399,17 @@ class Assistant extends ChangeNotifier {
 
   Future<Uint8List> _filler(String text) async => _fillerCache[text] ??= await deepgram.speak(text);
 
-  Future<void> ask(String text) async {
+  /// Tools that open another app: leaving Karen is then what the user asked for, not a wish for a quiet answer.
+  static const _leavesKaren = {
+    'open_phone_app', 'open_link', 'call_number', 'send_sms', 'whatsapp_message', 'navigate_to', 'set_alarm',
+    'set_timer', 'look_with_camera', 'open_phone_settings', ScreenTools.icon,
+  };
+  bool _leaving = false;
+
+  Future<void> ask(String text, {Future<ScreenText>? screen}) async {
     final gen = ++_gen;
+    _leaving = false;
+    _readyAnswer = null;
     _stopResting();
     you = text;
     reply = '';
@@ -431,7 +449,7 @@ class Assistant extends ChangeNotifier {
     }
 
     try {
-      await for (final event in brain.ask(text)) {
+      await for (final event in brain.ask(text, screen: screen)) {
         if (gen != _gen) return; // interrupted: leaving the loop cancels the stream
         switch (event) {
           case TextDelta(:final text):
@@ -458,6 +476,7 @@ class Assistant extends ChangeNotifier {
           case ToolStarted(:final name, :final args):
             Sounds.play('tick');
             detail = toolStatus(name, args);
+            if (_leavesKaren.contains(name)) _leaving = true;
             if (!_filled && _clips.isEmpty && buffer.trim().isEmpty && Store.instance.language == 'english') {
               final filler = switch (name) {
                 'web_search' || 'get_news' => _fillers[Random().nextInt(_fillers.length)],
@@ -504,14 +523,166 @@ class Assistant extends ChangeNotifier {
       await _pump;
       await player.finished();
       if (gen != _gen) return;
+      if (_quiet) {
+        _quiet = false;
+        _readyAnswer = reply;
+      }
       if (steps.isNotEmpty && steps.every((s) => s.$2 == 'done')) Sounds.play('done');
       unawaited(brain.tidy());
       await _afterTurn();
     } catch (e) {
       if (gen != _gen) return;
       _showError('$e');
+      if (_quiet) {
+        _quiet = false;
+        _readyAnswer = '$e';
+      } else if (_iconTurn) {
+        await _sayAloud('$e'); // there is no screen to show it on
+        if (gen != _gen) return;
+      }
       await _afterTurn();
     }
+  }
+
+  // --- Karen's icon over other apps ---------------------------------------------------
+  bool _iconTurn = false; // from a tap on the icon until Karen is done
+  bool _iconListening = false;
+  bool _quiet = false; // finish without speaking; the answer then waits above the icon
+  String? _readyAnswer;
+  Timer? _iconSilence;
+  (String, bool)? _iconShows;
+
+  /// How long the mic stays open after a tap when nothing is said.
+  static const iconPatience = Duration(seconds: 8);
+
+  void _syncIcon() {
+    if (!Store.instance.screenIcon) return;
+    final now = (
+      _iconListening
+          ? 'listening'
+          : switch (mode) {
+              OrbMode.thinking => 'thinking',
+              OrbMode.speaking => 'speaking',
+              _ => 'waiting',
+            },
+      _readyAnswer != null
+    );
+    if (now == _iconShows) return;
+    _iconShows = now;
+    icon.state(now.$1, ready: now.$2);
+  }
+
+  Future<void> _onIcon(String event) async {
+    switch (event) {
+      case 'tapped':
+        await _iconTapped();
+      case 'readyTapped':
+        final answer = _readyAnswer;
+        if (answer == null || _answering) return;
+        _readyAnswer = null;
+        _iconTurn = true;
+        final gen = ++_gen;
+        await mic.stop();
+        _setMode(OrbMode.speaking);
+        await _sayAloud(answer);
+        if (gen == _gen) await _endIconTurn();
+      case 'removed':
+        await ScreenTools.set(false);
+        await ScreenTools.keepRunning();
+    }
+  }
+
+  /// Waiting: listen. Listening: cancel. Thinking: finish quietly. Speaking: stop.
+  Future<void> _iconTapped() async {
+    if (mode == OrbMode.thinking) {
+      _quiet = true;
+      return;
+    }
+    final stop = mode == OrbMode.speaking || _iconListening;
+    final gen = ++_gen;
+    if (stop) {
+      await player.stop();
+      return _endIconTurn();
+    }
+    _iconTurn = _iconListening = true;
+    _readyAnswer = null;
+    _stopResting();
+    _setMode(OrbMode.listening);
+    Sounds.play('wake');
+    await mic.stop();
+    if (gen != _gen) return;
+    _plainMic();
+    mic.asleep = false;
+    mic.onUtterance = _onIconUtterance;
+    if (!await mic.start()) {
+      _showError('${Store.instance.wakeWord} needs microphone permission');
+      await _sayAloud('I need microphone permission. Open me to allow it.');
+      return _endIconTurn();
+    }
+    if (gen != _gen) return;
+    _iconSilence = Timer(iconPatience, _iconGaveUp);
+  }
+
+  void _iconGaveUp() {
+    if (!_iconListening) return;
+    if (mic.hearing) {
+      _iconSilence = Timer(const Duration(seconds: 1), _iconGaveUp);
+    } else {
+      _gen++;
+      _endIconTurn();
+    }
+  }
+
+  Future<void> _onIconUtterance(Uint8List wav) async {
+    if (!_iconListening) return;
+    _iconListening = false;
+    _iconSilence?.cancel();
+    final gen = ++_gen;
+    _setMode(OrbMode.thinking);
+    final seen = screen.read(); // now, while the user is still looking at it
+    await mic.stop();
+    try {
+      final text = await deepgram.transcribe(wav);
+      if (gen != _gen) return;
+      if (text.isEmpty || isSleepCommand(text)) return _endIconTurn();
+      if (await icon.inCall() || await player.speaker.silenced) _quiet = true;
+      if (gen != _gen) return;
+      await ask(text, screen: seen);
+    } catch (e) {
+      if (gen != _gen) return;
+      _showError('$e');
+      if (!_quiet) await _sayAloud('$e');
+      _quiet = false;
+      if (gen == _gen) await _endIconTurn();
+    }
+  }
+
+  /// Back to how things were before the tap: the mic is off unless background listening is on.
+  Future<void> _endIconTurn() async {
+    _iconSilence?.cancel();
+    _iconTurn = _iconListening = _quiet = false;
+    await mic.stop();
+    if (awake && !paused) return listen();
+    _setMode(awake ? OrbMode.listening : OrbMode.sleep);
+    await startPassive();
+  }
+
+  /// Says [text] outside a Brain turn, and completes when it has been said.
+  Future<void> _sayAloud(String text) async {
+    _clips.clear();
+    _released = 0;
+    _release = true;
+    _pump = Future.value();
+    var rest = splitCode(text).$1;
+    final sentence = RegExp(r'^.{24,260}?[.!?।…]["\x27)\]]*\s+');
+    while (rest.length > 260 || sentence.hasMatch(rest)) {
+      final end = sentence.firstMatch(rest)?.end ?? max(rest.lastIndexOf(' ', 240), 40);
+      _queueSpeech(rest.substring(0, end));
+      rest = rest.substring(end);
+    }
+    _queueSpeech(rest);
+    await _pump;
+    await player.finished();
   }
 
   // --- app lifecycle ------------------------------------------------------------
@@ -519,6 +690,12 @@ class Assistant extends ChangeNotifier {
 
   Future<void> pause() async {
     _offScreen = true;
+    if (Store.instance.screenIcon) {
+      unawaited(icon.show());
+      if (mode == OrbMode.thinking && !_leaving) _quiet = true; // minimized: the answer waits above the icon
+      _iconShows = null;
+      _syncIcon();
+    }
     if (!paused) return; // the foreground service keeps the mic alive
     passive = false;
     _stopResting();
@@ -533,6 +710,11 @@ class Assistant extends ChangeNotifier {
   Future<void> resume() async {
     final wasPaused = paused;
     _offScreen = false;
+    if (Store.instance.screenIcon) unawaited(icon.hide());
+    _readyAnswer = null; // it is on screen now
+    if (_iconListening) _gen++;
+    if (!_answering) _iconTurn = _iconListening = false;
+    _iconSilence?.cancel();
     if (!wasPaused || _answering) return; // the turn goes back to listening when it ends
     await _afterTurn();
   }
@@ -595,6 +777,7 @@ class Assistant extends ChangeNotifier {
   @override
   void dispose() {
     _stopResting();
+    _iconSilence?.cancel();
     mic.stop();
     player.stop();
     _codeShown.close();

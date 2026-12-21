@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karen's screen reader: reads text when asked, hears no events, and has no tapping or typing abilities.
+     isAccessibilityTool stays false: it isn't made for people with disabilities, and says so. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/screen_reader_description"
+    android:isAccessibilityTool="false"
+    tools:targetApi="31" />

@@ -407,8 +407,9 @@ class ChatContext {
 
   /// Everything since the summary when it fits. Otherwise Karen's last answer, then the user's questions, then
   /// her older answers in short, each newest first until the room runs out.
-  static ChatContext of(Chat chat, String question, {required int room}) {
-    final turns = chat.turns.sublist(chat.summed).where((t) => !t.pending).toList();
+  /// [before] leaves out that turn, the one being answered.
+  static ChatContext of(Chat chat, String question, {required int room, Turn? before}) {
+    final turns = chat.turns.sublist(chat.summed).where((t) => !t.pending && !identical(t, before)).toList();
     final asked = _user(question);
     final last = turns.length - 1;
     String answer(int i) => i == last ? turns[i].forBrain : turns[i].forBrain.replaceAll(_fence, '[code omitted]');

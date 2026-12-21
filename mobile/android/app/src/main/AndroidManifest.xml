@@ -64,6 +64,25 @@
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="microphone"
             android:exported="false" />
+        <!-- reads the text on the screen when the user asks Karen about it (user allows it in Accessibility);
+             Android keeps it running, so it has a small process of its own, without Flutter -->
+        <service
+            android:name="com.koushik.anvi.screen.ScreenReaderService"
+            android:exported="true"
+            android:label="@string/screen_reader_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:process=":screen">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/screen_reader" />
+        </service>
+        <service
+            android:name="com.koushik.anvi.screen.ScreenReadService"
+            android:exported="false"
+            android:process=":screen" />
         <!-- reads notifications aloud, and keeps messages from Chosen chats (user grants "Notification access") -->
         <service
             android:label="Karen notifications"

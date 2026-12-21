@@ -268,8 +268,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _startListening();
-      if (_micAllowed && Store.instance.backgroundListening) {
-        await BackgroundListening.start(Store.instance.wakeWord);
+      if (_micAllowed && (Store.instance.backgroundListening || Store.instance.screenIcon)) {
+        await BackgroundListening.refresh();
       }
       final shared = await _share.invokeMethod<Map>('takeShared');
       if (shared != null) _onShared(Map<String, dynamic>.from(shared));
