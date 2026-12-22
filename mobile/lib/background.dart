@@ -5,10 +5,14 @@ import 'planner.dart' show count;
 import 'store.dart';
 
 /// Keeps Karen alive while the app is in Recents or the screen is off, using an Android foreground service with
-/// a notification: for background listening, where the microphone stays on, and for her icon over other apps,
-/// where it is only opened by a tap. Android lets a microphone service start only while Karen is on screen.
+/// a notification: for background listening, where the microphone stays on, for her icon over other apps,
+/// where it is only opened by a tap, and for a long-press while she is the Phone's assistant, until she is done.
+/// Android lets a microphone service start only while Karen is on screen, or as the Phone's assistant.
 class BackgroundListening {
   static bool _initialized = false;
+
+  /// Set by the Assistant from a long-press until it is done with it.
+  static bool forPress = false;
 
   static void _init() {
     if (_initialized) return;
@@ -47,7 +51,7 @@ class BackgroundListening {
   /// Runs or stops the service to match what is turned on; false when Android didn't allow it.
   static Future<bool> refresh() async {
     final store = Store.instance;
-    if (!store.backgroundListening && !store.screenIcon) {
+    if (!store.backgroundListening && !store.screenIcon && !forPress) {
       await stop();
       return true;
     }
@@ -64,14 +68,16 @@ class BackgroundListening {
     }
   }
 
-  static String _title(String name) =>
-      Store.instance.backgroundListening ? '$name is listening' : '$name is on your screen';
+  static String _title(String name) => Store.instance.backgroundListening || !Store.instance.screenIcon
+      ? '$name is listening'
+      : '$name is on your screen';
 
   /// Must be called while the app is on screen (Android only allows starting a
   /// microphone service from the foreground).
   static Future<bool> start(String name) async {
     _init();
-    if (await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
+    // asking needs her window, which a long-press doesn't open
+    if (!forPress && await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
       await FlutterForegroundTask.requestNotificationPermission();
     }
     if (await FlutterForegroundTask.isRunningService) return _keepAlive(true).then((_) => true);
@@ -95,8 +101,15 @@ class BackgroundListening {
     } catch (_) {}
   }
 
-  static String _text(String name, int waiting) =>
-      '${Store.instance.backgroundListening ? 'Say "$name" any time. Turn this off in settings.' : 'Tap the icon and ask. The mic is off until you do.'}${waiting > 0 ? ' · ${count(waiting, 'thing')} waiting' : ''}';
+  static String _text(String name, int waiting) {
+    final store = Store.instance;
+    final what = store.backgroundListening
+        ? 'Say "$name" any time. Turn this off in settings.'
+        : store.screenIcon
+            ? 'Tap the icon and ask. The mic is off until you do.'
+            : 'Until she has answered you.';
+    return '$what${waiting > 0 ? ' · ${count(waiting, 'thing')} waiting' : ''}';
+  }
 
   static Future<void> stop() async {
     _init();

@@ -50,7 +50,7 @@ class KarenIcon(context: Context, private val report: (String) -> Unit) {
     }
     private val column = LinearLayout(app).apply {
         orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
+        gravity = Gravity.START
         addView(ready, LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = px(6) })
         addView(dot, LinearLayout.LayoutParams(px(SIZE), px(SIZE)))
     }
@@ -94,8 +94,25 @@ class KarenIcon(context: Context, private val report: (String) -> Unit) {
     /** waiting | listening | thinking | speaking, and whether an answer is ready to be heard. */
     fun state(mode: String, answerReady: Boolean) {
         dot.mode = mode
-        ready.visibility = if (answerReady) View.VISIBLE else View.GONE
+        val visibility = if (answerReady) View.VISIBLE else View.GONE
+        if (ready.visibility != visibility) keepIconStill { ready.visibility = visibility }
         column.contentDescription = "Karen, $mode"
+    }
+
+    /**
+     * The message is wider than the icon: it grows away from the nearer edge of the screen, and the window is
+     * moved so the icon stays where the user's finger expects it.
+     */
+    private fun keepIconStill(change: () -> Unit) {
+        val unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        column.measure(unspecified, unspecified)
+        val before = column.measuredWidth
+        val rightSide = place.x + before / 2 > app.resources.displayMetrics.widthPixels / 2
+        column.gravity = (if (rightSide) Gravity.END else Gravity.START) or Gravity.BOTTOM
+        change()
+        column.measure(unspecified, unspecified)
+        if (rightSide) place.x = maxOf(0, place.x - (column.measuredWidth - before))
+        if (shown) windows.updateViewLayout(column, place)
     }
 
     // --- dragging --------------------------------------------------------------------------

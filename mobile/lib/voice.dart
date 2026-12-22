@@ -9,6 +9,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:http/http.dart' as http;
+import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
 import 'config.dart';
@@ -209,7 +210,9 @@ class MicListener {
 
   Future<bool> _start() async {
     if (_sub != null) return true;
-    if (!await _recorder.hasPermission()) return false;
+    // Asked of Android itself: the recorder's own check says no whenever Karen's window isn't open, as after a
+    // long-press that started her, or a tap on her icon once she was swiped away.
+    if (!await Permission.microphone.isGranted) return false;
     final stream = await _recorder.startStream(const RecordConfig(
       encoder: AudioEncoder.pcm16bits,
       sampleRate: _rate,

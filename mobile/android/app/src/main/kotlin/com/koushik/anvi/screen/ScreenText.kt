@@ -11,6 +11,7 @@ data class ScreenResult(val text: String = "", val cut: Boolean = false, val pro
         const val OFF = "off" // the user hasn't allowed reading the screen
         const val PRIVATE = "private" // a bank, UPI or password app, or a bank's website
         const val EMPTY = "empty" // no text: a photo, a video, a game
+        const val LOCKED = "locked" // the phone is locked: nobody else may use Karen to see the screen
     }
 }
 
@@ -26,7 +27,8 @@ object ScreenText {
         if (isPrivateApp(app)) return ScreenResult(problem = ScreenResult.PRIVATE)
         val lines = pieces.filterNot { it.isPassword }.flatMap { it.text.split('\n') }
             .map { it.replace(SPACES, " ").trim() }.filter { it.isNotEmpty() }
-        if (app in BROWSERS && lines.take(ADDRESS_LINES).any(::isBankAddress)) {
+        // the address bar is at the top or the bottom: Chrome lists it after the page
+        if (app in BROWSERS && (lines.take(ADDRESS_LINES) + lines.takeLast(ADDRESS_LINES)).any(::isBankAddress)) {
             return ScreenResult(problem = ScreenResult.PRIVATE)
         }
         val kept = mutableListOf<String>()

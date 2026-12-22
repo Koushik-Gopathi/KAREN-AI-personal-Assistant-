@@ -3,13 +3,16 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:http/http.dart' as http;
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'background.dart';
 import 'brain.dart';
 import 'config.dart';
 import 'diag.dart';
 import 'orb.dart';
+import 'phone_assistant.dart';
 import 'screen.dart';
 import 'screen_tools.dart';
 import 'sounds.dart';
@@ -147,7 +150,7 @@ class Assistant extends ChangeNotifier {
 
   // --- sleep / wake ---------------------------------------------------------
   Future<void> startPassive() async {
-    if (awake || paused) return;
+    if (awake || paused || _iconTurn) return;
     _plainMic();
     mic.asleep = true;
     mic.onUtterance = _onWakeCandidate;
@@ -402,7 +405,7 @@ class Assistant extends ChangeNotifier {
   /// Tools that open another app: leaving Karen is then what the user asked for, not a wish for a quiet answer.
   static const _leavesKaren = {
     'open_phone_app', 'open_link', 'call_number', 'send_sms', 'whatsapp_message', 'navigate_to', 'set_alarm',
-    'set_timer', 'look_with_camera', 'open_phone_settings', ScreenTools.icon,
+    'set_timer', 'look_with_camera', 'open_phone_settings', ScreenTools.icon, PhoneAssistantTools.name,
   };
   bool _leaving = false;
 
@@ -545,7 +548,8 @@ class Assistant extends ChangeNotifier {
   }
 
   // --- Karen's icon over other apps ---------------------------------------------------
-  bool _iconTurn = false; // from a tap on the icon until Karen is done
+  bool _iconTurn = false; // from a tap on the icon (or a long-press) until Karen is done
+  bool _pressTurn = false; // from a long-press until Karen is done, and any waiting answer has been heard
   bool _iconListening = false;
   bool _quiet = false; // finish without speaking; the answer then waits above the icon
   String? _readyAnswer;
@@ -556,7 +560,7 @@ class Assistant extends ChangeNotifier {
   static const iconPatience = Duration(seconds: 8);
 
   void _syncIcon() {
-    if (!Store.instance.screenIcon) return;
+    if (!Store.instance.screenIcon && !_pressTurn) return;
     final now = (
       _iconListening
           ? 'listening'
@@ -576,6 +580,8 @@ class Assistant extends ChangeNotifier {
     switch (event) {
       case 'tapped':
         await _iconTapped();
+      case 'pressed':
+        await _pressed();
       case 'readyTapped':
         final answer = _readyAnswer;
         if (answer == null || _answering) return;
@@ -590,6 +596,34 @@ class Assistant extends ChangeNotifier {
         await ScreenTools.set(false);
         await ScreenTools.keepRunning();
     }
+  }
+
+  /// The assistant gesture, such as a long-press, while Karen is the Phone's assistant: the same as a tap on her
+  /// icon. When it starts a turn, her icon shows what she's doing until she is done, even if it is turned off, and
+  /// her service keeps the mic usable meanwhile. It may have started her app, without her window.
+  Future<void> _pressed() async {
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) _offScreen = true;
+    if (!Store.instance.phoneAssistant) {
+      Store.instance.phoneAssistant = true;
+      unawaited(Store.instance.save());
+    }
+    if (!_pressTurn && !_iconTurn && !_answering) {
+      _pressTurn = true;
+      if (_offScreen) unawaited(icon.show());
+      BackgroundListening.forPress = true;
+      await ScreenTools.keepRunning(); // or Android gives her silence instead of the mic
+    }
+    return _iconTapped();
+  }
+
+  /// Karen is done with a long-press: back to how things were before it.
+  Future<void> _endPress() async {
+    if (!_pressTurn || _iconTurn || _readyAnswer != null) return;
+    _pressTurn = false;
+    if (!Store.instance.screenIcon || !_offScreen) await icon.hide();
+    BackgroundListening.forPress = false;
+    await ScreenTools.keepRunning();
+    await icon.pressEnded();
   }
 
   /// Waiting: listen. Listening: cancel. Thinking: finish quietly. Speaking: stop.
@@ -662,6 +696,7 @@ class Assistant extends ChangeNotifier {
     _iconSilence?.cancel();
     _iconTurn = _iconListening = _quiet = false;
     await mic.stop();
+    await _endPress();
     if (awake && !paused) return listen();
     _setMode(awake ? OrbMode.listening : OrbMode.sleep);
     await startPassive();
@@ -715,6 +750,7 @@ class Assistant extends ChangeNotifier {
     if (_iconListening) _gen++;
     if (!_answering) _iconTurn = _iconListening = false;
     _iconSilence?.cancel();
+    await _endPress();
     if (!wasPaused || _answering) return; // the turn goes back to listening when it ends
     await _afterTurn();
   }

@@ -1,11 +1,14 @@
 package com.koushik.anvi.screen
 
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
+import com.koushik.anvi.assist.AssistPress
+import com.koushik.anvi.assist.PhoneAssistant
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
@@ -16,9 +19,11 @@ import io.flutter.plugin.common.MethodChannel
  * - `openSettings(page)`: "overlay", "reading" or "app" (for "Allow restricted settings")
  * - `show()` -> whether the icon is on screen; `hide()`; `state(mode, ready)`
  * - `inCall()`
- * - `read()` -> {text, cut} or {problem}: "off", "private" or "empty"
+ * - `read()` -> {text, cut} or {problem}: "off", "private", "empty" or "locked"
+ * - `pressEnded()`: Karen is done with a use of the assistant gesture
+ * - `assistant()` -> {available, karen, app}; `openAssistant()` -> the page that opened (see PhoneAssistant)
  *
- * To Dart: `icon` with "tapped", "readyTapped" or "removed".
+ * To Dart: `icon` with "tapped", "readyTapped", "removed", or "pressed" for the assistant gesture.
  */
 object ScreenChannel {
     private const val NAME = "karen/screen"
@@ -51,15 +56,37 @@ object ScreenChannel {
                         result.success(null)
                     }
                     "inCall" -> result.success(app.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL)
-                    "read" -> if (!readingAllowed(app)) {
-                        result.success(mapOf("problem" to ScreenResult.OFF))
-                    } else {
-                        ScreenReadService.ask(app) { r ->
-                            result.success(if (r.problem != null) mapOf("problem" to r.problem) else mapOf("text" to r.text, "cut" to r.cut))
-                        }
+                    "read" -> read(app) { r ->
+                        result.success(if (r.problem != null) mapOf("problem" to r.problem) else mapOf("text" to r.text, "cut" to r.cut))
                     }
+                    "pressEnded" -> {
+                        AssistPress.ended()
+                        result.success(null)
+                    }
+                    "assistant" -> result.success(PhoneAssistant.state(app))
+                    "openAssistant" -> result.success(PhoneAssistant.open(app))
                     else -> result.notImplemented()
                 }
+            }
+        }
+    }
+
+    /** Tells Dart what happened, as if on Karen's icon: "pressed" is the assistant gesture. */
+    fun event(what: String) {
+        channel?.invokeMethod("icon", what)
+    }
+
+    /**
+     * Never from the lock screen. Then the text Android handed over with the assistant gesture, if it has any,
+     * and otherwise the screen reader, if the user allows it.
+     */
+    private fun read(app: Context, done: (ScreenResult) -> Unit) {
+        if (app.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return done(ScreenResult(problem = ScreenResult.LOCKED))
+        AssistPress.screen { handed ->
+            when {
+                handed != null && handed.problem != ScreenResult.EMPTY -> done(handed)
+                readingAllowed(app) -> ScreenReadService.ask(app, done)
+                else -> done(handed ?: ScreenResult(problem = ScreenResult.OFF))
             }
         }
     }

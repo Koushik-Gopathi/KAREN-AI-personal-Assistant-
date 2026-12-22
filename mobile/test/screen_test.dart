@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:anvi/assistant.dart';
+import 'package:anvi/background.dart';
 import 'package:anvi/chats.dart';
 import 'package:anvi/config.dart';
 import 'package:anvi/orb.dart';
@@ -12,6 +13,7 @@ import 'package:anvi/screen_tools.dart';
 import 'package:anvi/store.dart';
 import 'package:anvi/triage.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -37,6 +39,7 @@ class FakeIcon implements KarenIcon {
   String mode = 'waiting';
   bool ready = false;
   final opened = <String>[];
+  int pressesEnded = 0;
   @override
   set onEvent(void Function(String event) handler) => tell = handler;
   @override
@@ -58,6 +61,9 @@ class FakeIcon implements KarenIcon {
     opened.add(page);
     return true;
   }
+
+  @override
+  Future<void> pressEnded() async => pressesEnded++;
 }
 
 void main() {
@@ -71,6 +77,13 @@ void main() {
   late FakeIcon icon;
   late ScriptedBrain ai;
   late Assistant karen;
+  late http.Client client;
+  Assistant newKaren() => Assistant(
+      AnviConfig()
+        ..groqKey = 'g'
+        ..deepgramKey = 'd'
+        ..openrouterKey = 'o',
+      client: client, mic: mic, speaker: phone, screen: screen, icon: icon);
   late String heard; // what the microphone's recording says
   Completer<void>? slow; // holds the Brain's answers
 
@@ -93,7 +106,7 @@ void main() {
       ..chats = ChatStore();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, (_) async => null);
-    final client = MockClient.streaming((request, body) async {
+    client = MockClient.streaming((request, body) async {
       if (request.url.path == '/v1/listen') {
         return http.StreamedResponse(
             Stream.value(utf8.encode(jsonEncode({
@@ -116,12 +129,7 @@ void main() {
       if (request.url.path.endsWith('/chat/completions')) await slow?.future;
       return ai.client.send(copy);
     });
-    karen = Assistant(
-        AnviConfig()
-          ..groqKey = 'g'
-          ..deepgramKey = 'd'
-          ..openrouterKey = 'o',
-        client: client, mic: mic, speaker: phone, screen: screen, icon: icon);
+    karen = newKaren();
     await karen.pause(); // the user is in another app
   });
   tearDown(() {
@@ -147,152 +155,177 @@ void main() {
     expect(icon.shown, isFalse);
   });
 
-  test('tap, ask, and the answer is spoken; the mic is only on while listening', () async {
-    askScreen();
-    expect(mic.on, isFalse);
-    icon.tell('tapped');
-    await pumpEventQueue();
-    expect((mic.on, icon.mode), (true, 'listening'));
-    await speak();
-    expect(phone.log, ['say $answer']);
-    expect((mic.on, icon.mode, icon.ready), (false, 'waiting', false));
-    expect(screen.reads, 1);
-  });
+  // A long-press, when Karen is the Phone's assistant, goes through the same flow as a tap on her icon.
+  for (final start in ['tapped', 'pressed']) {
+    group(start == 'tapped' ? 'a tap on the icon:' : 'a long-press:', () {
+      test('tap, ask, and the answer is spoken; the mic is only on while listening', () async {
+        askScreen();
+        expect(mic.on, isFalse);
+        icon.tell(start);
+        await pumpEventQueue();
+        expect((mic.on, icon.mode), (true, 'listening'));
+        await speak();
+        expect(phone.log, ['say $answer']);
+        expect((mic.on, icon.mode, icon.ready), (false, 'waiting', false));
+        expect(screen.reads, 1);
+      });
 
-  test('screen words go only into one private call without tools, and are never saved', () async {
-    for (final brain in Store.brains.keys) {
-      store
-        ..brain = brain
-        ..chats = ChatStore();
-      ai.sent.clear();
-      askScreen();
-      icon.tell('tapped');
-      await pumpEventQueue();
-      await speak();
-      ai.script.add(const Say('You asked about this page.'));
-      heard = 'what did I ask before';
-      icon.tell('tapped');
-      await pumpEventQueue();
-      await speak();
+      test('screen words go only into one private call without tools, and are never saved', () async {
+        for (final brain in Store.brains.keys) {
+          store
+            ..brain = brain
+            ..chats = ChatStore();
+          ai.sent.clear();
+          askScreen();
+          icon.tell(start);
+          await pumpEventQueue();
+          await speak();
+          ai.script.add(const Say('You asked about this page.'));
+          heard = 'what did I ask before';
+          icon.tell(start);
+          await pumpEventQueue();
+          await speak();
 
-      final withWords = ai.sent.where((s) => s.raw.contains(words)).toList();
-      expect(withWords, hasLength(1), reason: brain);
-      expect(withWords.single.host, 'api.groq.com', reason: brain);
-      expect(withWords.single.body['tools'], isNull);
-      // the answer is remembered, and stays away from free models
-      expect(ai.sent.last.karenSaid, contains(answer));
-      expect(ai.sent.last.host, 'api.groq.com', reason: brain);
-      expect(store.chats.open.private, isTrue);
-      expect(jsonEncode(store.chats.open), isNot(contains(words)));
-      heard = 'explain this';
-    }
-  });
+          final withWords = ai.sent.where((s) => s.raw.contains(words)).toList();
+          expect(withWords, hasLength(1), reason: brain);
+          expect(withWords.single.host, 'api.groq.com', reason: brain);
+          expect(withWords.single.body['tools'], isNull);
+          // the answer is remembered, and stays away from free models
+          expect(ai.sent.last.karenSaid, contains(answer));
+          expect(ai.sent.last.host, 'api.groq.com', reason: brain);
+          expect(store.chats.open.private, isTrue);
+          expect(jsonEncode(store.chats.open), isNot(contains(words)));
+          heard = 'explain this';
+        }
+      });
 
-  test('an ordinary request from the icon works, and says nothing of the screen to the Brain', () async {
-    ai.script.add(const Say('It is sunny.'));
-    heard = 'how is the weather';
-    icon.tell('tapped');
-    await pumpEventQueue();
-    await speak();
-    expect(phone.log, ['say It is sunny.']);
-    expect(ai.sent.single.raw, isNot(contains(words)));
-    expect(store.chats.open.private, isFalse);
-  });
+      test('an ordinary request from the icon works, and says nothing of the screen to the Brain', () async {
+        ai.script.add(const Say('It is sunny.'));
+        heard = 'how is the weather';
+        icon.tell(start);
+        await pumpEventQueue();
+        await speak();
+        expect(phone.log, ['say It is sunny.']);
+        expect(ai.sent.single.raw, isNot(contains(words)));
+        expect(store.chats.open.private, isFalse);
+      });
 
-  test('tapped while thinking, she finishes quietly; "Response is ready" is said when it is tapped', () async {
-    askScreen();
-    slow = Completer();
-    icon.tell('tapped');
-    await pumpEventQueue();
-    await speak();
-    expect(icon.mode, 'thinking');
-    icon.tell('tapped');
-    await pumpEventQueue();
-    slow!.complete();
-    await pumpEventQueue(times: 200);
-    expect(phone.log, isEmpty);
-    expect((icon.ready, icon.mode), (true, 'waiting'));
-    icon.tell('readyTapped');
-    await pumpEventQueue(times: 100);
-    expect(phone.log, ['say $answer']);
-    expect(icon.ready, isFalse);
-  });
+      test('tapped while thinking, she finishes quietly; "Response is ready" is said when it is tapped', () async {
+        askScreen();
+        slow = Completer();
+        icon.tell(start);
+        await pumpEventQueue();
+        await speak();
+        expect(icon.mode, 'thinking');
+        icon.tell(start);
+        await pumpEventQueue();
+        slow!.complete();
+        await pumpEventQueue(times: 200);
+        expect(phone.log, isEmpty);
+        expect((icon.ready, icon.mode), (true, 'waiting'));
+        icon.tell('readyTapped');
+        await pumpEventQueue(times: 100);
+        expect(phone.log, ['say $answer']);
+        expect(icon.ready, isFalse);
+      });
 
-  test('a new question replaces an answer that was waiting', () async {
-    askScreen();
-    icon.calling = true;
-    icon.tell('tapped');
-    await pumpEventQueue();
-    await speak();
-    expect(phone.log, isEmpty, reason: 'she never talks during a call');
-    expect(icon.ready, isTrue);
-    icon.tell('tapped');
-    await pumpEventQueue();
-    expect(icon.ready, isFalse);
-  });
+      test('a new question replaces an answer that was waiting', () async {
+        askScreen();
+        icon.calling = true;
+        icon.tell(start);
+        await pumpEventQueue();
+        await speak();
+        expect(phone.log, isEmpty, reason: 'she never talks during a call');
+        expect(icon.ready, isTrue);
+        icon.tell(start);
+        await pumpEventQueue();
+        expect(icon.ready, isFalse);
+      });
 
-  test('with the volume at zero the answer waits instead of being lost', () async {
-    askScreen();
-    phone.volumeIsZero = true;
-    icon.tell('tapped');
-    await pumpEventQueue();
-    await speak();
-    expect(icon.ready, isTrue);
-  });
+      test('with the volume at zero the answer waits instead of being lost', () async {
+        askScreen();
+        phone.volumeIsZero = true;
+        icon.tell(start);
+        await pumpEventQueue();
+        await speak();
+        expect(icon.ready, isTrue);
+      });
 
-  test('tapped while listening, she stops listening', () async {
-    icon.tell('tapped');
-    await pumpEventQueue();
-    icon.tell('tapped');
-    await pumpEventQueue();
-    expect((mic.on, icon.mode), (false, 'waiting'));
-    expect(ai.sent, isEmpty);
-    expect(screen.reads, 0);
-  });
+      test('tapped while listening, she stops listening', () async {
+        icon.tell(start);
+        await pumpEventQueue();
+        icon.tell(start);
+        await pumpEventQueue();
+        expect((mic.on, icon.mode), (false, 'waiting'));
+        expect(ai.sent, isEmpty);
+        expect(screen.reads, 0);
+      });
 
-  test('tapped while speaking, she stops', () async {
-    askScreen();
-    phone.hold = Completer();
-    phone.holdSay = true;
-    icon.tell('tapped');
-    await pumpEventQueue();
-    await speak();
-    expect(icon.mode, 'speaking');
-    icon.tell('tapped');
-    await pumpEventQueue();
-    expect(icon.mode, 'waiting');
-    phone.hold!.complete();
-  });
+      test('tapped while speaking, she stops', () async {
+        askScreen();
+        phone.hold = Completer();
+        phone.holdSay = true;
+        icon.tell(start);
+        await pumpEventQueue();
+        await speak();
+        expect(icon.mode, 'speaking');
+        icon.tell(start);
+        await pumpEventQueue();
+        expect(icon.mode, 'waiting');
+        phone.hold!.complete();
+      });
 
-  testWidgets('nothing said for 8 seconds closes the mic', (tester) async {
-    icon.tell('tapped');
-    await tester.pump(const Duration(seconds: 7));
-    expect(mic.on, isTrue);
-    await tester.pump(const Duration(seconds: 2));
-    await tester.pump();
-    expect((mic.on, icon.mode), (false, 'waiting'));
-  });
+      testWidgets('nothing said for 8 seconds closes the mic', (tester) async {
+        icon.tell(start);
+        await tester.pump(const Duration(seconds: 7));
+        expect(mic.on, isTrue);
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump();
+        expect((mic.on, icon.mode), (false, 'waiting'));
+      });
 
-  for (final (problem, says) in [('off', 'not allowed'), ('private', 'never read'), ('empty', 'no text')]) {
-    test('a screen she cannot read ($problem) is explained, not guessed', () async {
-      screen.now = ScreenText.none(problem);
-      askScreen('I cannot read that.');
-      icon.tell('tapped');
-      await pumpEventQueue();
-      await speak();
-      expect('${ai.sent.last.messages.last['content']}', contains(says));
-      expect(phone.log, ['say I cannot read that.']);
+      for (final (problem, says) in [('off', 'not allowed'), ('private', 'never read'), ('empty', 'no text'), ('locked', 'locked')]) {
+        test('a screen she cannot read ($problem) is explained, not guessed', () async {
+          screen.now = ScreenText.none(problem);
+          askScreen('I cannot read that.');
+          icon.tell(start);
+          await pumpEventQueue();
+          await speak();
+          expect('${ai.sent.last.messages.last['content']}', contains(says));
+          expect(phone.log, ['say I cannot read that.']);
+        });
+      }
+
+      test('a screen that was cut short is passed on as such', () async {
+        screen.now = const ScreenText('A long page', cut: true);
+        askScreen();
+        icon.tell(start);
+        await pumpEventQueue();
+        await speak();
+        expect(ai.sent.last.raw, contains('only the first part'));
+      });
+
+      test('a failure is said aloud, because there is no screen to show it on', () async {
+        ai.script.add(const Say.error(401));
+        icon.tell(start);
+        await pumpEventQueue();
+        await speak();
+        expect(phone.log.single, contains('refused'));
+        expect(icon.mode, 'waiting');
+      });
+
+      test('a waiting answer can be read in Karen', () async {
+        askScreen();
+        icon.calling = true;
+        icon.tell(start);
+        await pumpEventQueue();
+        await speak();
+        await karen.resume();
+        expect(karen.reply, answer);
+        expect(karen.mode, isNot(OrbMode.thinking));
+      });
     });
   }
-
-  test('a screen that was cut short is passed on as such', () async {
-    screen.now = const ScreenText('A long page', cut: true);
-    askScreen();
-    icon.tell('tapped');
-    await pumpEventQueue();
-    await speak();
-    expect(ai.sent.last.raw, contains('only the first part'));
-  });
 
   test('leaving Karen while she thinks, with the icon on: the answer waits above it', () async {
     await karen.resume();
@@ -321,24 +354,103 @@ void main() {
     expect(phone.log, ['say Opening it.']);
   });
 
-  test('a failure is said aloud, because there is no screen to show it on', () async {
-    ai.script.add(const Say.error(401));
-    icon.tell('tapped');
-    await pumpEventQueue();
-    await speak();
-    expect(phone.log.single, contains('refused'));
-    expect(icon.mode, 'waiting');
-  });
+  group('a long-press with the icon off:', () {
+    late List<bool> kept; // each time Karen's service was brought up to date: whether a long-press needed it
 
-  test('a waiting answer can be read in Karen', () async {
-    askScreen();
-    icon.calling = true;
-    icon.tell('tapped');
-    await pumpEventQueue();
-    await speak();
-    await karen.resume();
-    expect(karen.reply, answer);
-    expect(karen.mode, isNot(OrbMode.thinking));
+    setUp(() async {
+      await karen.resume();
+      store
+        ..screenIcon = false
+        ..phoneAssistant = false;
+      await karen.pause();
+      kept = [];
+      ScreenTools.keepRunning = () async {
+        kept.add(BackgroundListening.forPress);
+        return true;
+      };
+    });
+
+    test('her icon shows what she is doing until she is done, and the mic service runs only meanwhile', () async {
+      askScreen();
+      expect(icon.shown, isFalse);
+      icon.tell('pressed');
+      await pumpEventQueue();
+      expect((icon.shown, icon.mode, mic.on), (true, 'listening', true));
+      expect(kept, [true]);
+      await speak();
+      expect(phone.log, ['say $answer']);
+      expect((icon.shown, mic.on), (false, false));
+      expect(kept, [true, false]);
+      expect(icon.pressesEnded, 1);
+    });
+
+    test('a waiting answer keeps the icon until it has been heard', () async {
+      askScreen();
+      icon.calling = true;
+      icon.tell('pressed');
+      await pumpEventQueue();
+      await speak();
+      expect((icon.shown, icon.ready, icon.pressesEnded), (true, true, 0));
+      icon.calling = false;
+      icon.tell('readyTapped');
+      await pumpEventQueue(times: 100);
+      expect(phone.log, ['say $answer']);
+      expect((icon.shown, icon.pressesEnded), (false, 1));
+      expect(kept.last, isFalse);
+    });
+
+    test('pressed again while she listens, everything goes', () async {
+      icon.tell('pressed');
+      await pumpEventQueue();
+      icon.tell('pressed');
+      await pumpEventQueue();
+      expect((icon.shown, mic.on, icon.pressesEnded), (false, false, 1));
+      expect(ai.sent, isEmpty);
+    });
+
+    test('opening Karen while an answer waits shows it there, and the long-press is over', () async {
+      askScreen();
+      icon.calling = true;
+      icon.tell('pressed');
+      await pumpEventQueue();
+      await speak();
+      await karen.resume();
+      expect(karen.reply, answer);
+      expect((icon.shown, icon.pressesEnded), (false, 1));
+    });
+
+    test('a long-press shows that Karen is the Phone\'s assistant', () async {
+      icon.tell('pressed');
+      await pumpEventQueue();
+      expect(store.phoneAssistant, isTrue);
+    });
+
+    test('started by the long-press, without her window: the mic is off before and after it', () async {
+      karen.dispose();
+      karen = newKaren(); // a new engine: Android started Karen for the long-press
+      askScreen();
+      icon.tell('pressed');
+      await karen.startPassive(); // what her app does when it starts
+      await pumpEventQueue();
+      expect((mic.on, icon.mode), (true, 'listening'));
+      await speak();
+      expect(phone.log, ['say $answer']);
+      await karen.startPassive();
+      expect((mic.on, icon.shown), (false, false));
+    });
+
+    test('pressed while Karen is open, she answers and then waits for her name as before, with no icon', () async {
+      WidgetsBinding.instance.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      addTearDown(() => WidgetsBinding.instance.handleAppLifecycleStateChanged(AppLifecycleState.paused));
+      await karen.resume();
+      askScreen();
+      icon.tell('pressed');
+      await pumpEventQueue();
+      expect(mic.on, isTrue);
+      await speak();
+      expect(phone.log, ['say $answer']);
+      expect((icon.shown, mic.on, mic.asleep), (false, true, true));
+    });
   });
 
   test('dragging the icon away is remembered', () async {

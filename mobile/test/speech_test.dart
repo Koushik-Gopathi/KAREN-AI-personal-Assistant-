@@ -207,8 +207,13 @@ void main() {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     late List<MethodCall> calls;
     late String recorder;
+    late String microphone; // what Android says about the permission
     setUp(() {
       calls = [];
+      microphone = 'granted';
+      // permission_handler: 1 is granted, 0 denied
+      messenger.setMockMethodCallHandler(const MethodChannel('flutter.baseflow.com/permissions/methods'),
+          (call) async => call.method == 'checkPermissionStatus' ? (microphone == 'granted' ? 1 : 0) : null);
       messenger.setMockMethodCallHandler(const MethodChannel('com.llfbandit.record/messages'), (call) async {
         calls.add(call);
         if (call.method == 'create') {
@@ -218,7 +223,9 @@ void main() {
           }
         }
         if (call.method == 'startStream') await Future<void>.delayed(const Duration(milliseconds: 20));
-        return call.method == 'hasPermission' || call.method == 'isRecording' ? true : null;
+        // the plugin says no whenever Karen's window isn't open, whatever Android allows
+        if (call.method == 'hasPermission') return false;
+        return call.method == 'isRecording' ? true : null;
       });
     });
 
@@ -260,6 +267,20 @@ void main() {
       expect(header.getUint32(24, Endian.little), 16000);
       expect(header.getUint32(40, Endian.little), 14 * 3200);
       expect(wav.sublist(44), [for (final c in heard) ...c]);
+    });
+
+    test("opens without Karen's window (after a long-press, or once she was swiped away)", () async {
+      final mic = MicListener();
+      expect(await mic.start(), isTrue);
+      expect(calls.map((c) => c.method), contains('startStream'));
+      await mic.stop();
+    });
+
+    test('stays closed when Android has not allowed the microphone', () async {
+      microphone = 'denied';
+      final mic = MicListener();
+      expect(await mic.start(), isFalse);
+      expect(calls.map((c) => c.method), isNot(contains('startStream')));
     });
 
     test('a stop while it is still opening leaves it closed', () async {
