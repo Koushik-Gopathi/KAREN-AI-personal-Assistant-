@@ -125,6 +125,9 @@ class Tools {
   late final PcBridge pc = PcBridge(cfg);
   final _guard = MessageGuard();
 
+  /// Whether what the user says in [turn] may answer Karen's question about a message.
+  bool expectingWords(int turn) => _guard.expecting(turn);
+
   /// Looks a name up in the phone's contacts; tests swap in a fake.
   static Future<Map<String, dynamic>> Function(String who) findContact = PhoneSkills.findContact;
   Tools(this.cfg, this.client);
@@ -163,7 +166,7 @@ class Tools {
           var message = '';
           if (name != 'call_number') {
             final answer = _guard.check(
-                to: (number: to, name: '${resolved['contact'] ?? ''}'),
+                to: (number: to, name: '${resolved['contact'] ?? ''}'), who: arg('number'),
                 message: arg('message'), confirmed: flag('confirmed'), empty: flag('no_message'),
                 turn: turn, said: userText, karenSaid: lastReply, saying: saying);
             switch (answer) {
@@ -229,7 +232,7 @@ class Tools {
   }
 
   /// A reply goes out straight from the notification, so its words must have been read to the user in Karen's last
-  /// reply: the Brain can't look one up, or change one, and say yes to it in the same turn.
+  /// reply, and what the user said now must be a yes: the Brain can't look one up, or change one, and agree for them.
   static Map<String, dynamic>? _holdReply(
       int id, String decision, String draft, bool confirmed, String userText, String lastReply) {
     final offer = Store.instance.planner.waiting().where((o) => o.id == id && o.kind == 'reply').firstOrNull;
@@ -238,7 +241,7 @@ class Tools {
     if (changed && isQuestionToUser(draft) && !isUsersOwn(draft, userText)) return askWhatToSay(offer.who);
     final sends = !changed || (confirmed && draft == offer.readBack);
     final words = changed ? draft : offer.draft;
-    if (!sends || wasReadOut(words, lastReply)) return null;
+    if (!sends || (wasReadOut(words, lastReply) && isYes(userText))) return null;
     return {
       'needs_confirmation': true,
       'will_do': "Read this to the user word for word, then ask if you should send it to ${offer.who}: '$words'",

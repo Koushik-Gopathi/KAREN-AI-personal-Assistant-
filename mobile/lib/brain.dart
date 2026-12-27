@@ -10,6 +10,7 @@ import 'chat_tools.dart';
 import 'chats.dart';
 import 'config.dart';
 import 'diag.dart';
+import 'greetings.dart';
 import 'messages.dart' show messageWords;
 import 'screen.dart';
 import 'screen_tools.dart';
@@ -290,6 +291,15 @@ class Brain {
             'carry out every step.',
       });
     }
+    // A greeting asks for nothing: with no tools, it can't restart an earlier request from this Chat.
+    final onlyGreeting = isBareGreeting(userText, Store.instance.wakeWord) && !tools.expectingWords(_turn);
+    if (onlyGreeting) {
+      convo.add({
+        'role': 'system',
+        'content': "The user only greeted you. Greet them back in one short sentence. They haven't asked for anything, so "
+            "don't go on with an earlier request.",
+      });
+    }
     final wantsAction = _actionRequest.hasMatch(userText) || triggered != null;
     var finalText = '';
     var noTools = false;
@@ -303,7 +313,7 @@ class Brain {
         var content = '';
         final hold = wantsAction && executed.isEmpty && !nudged;
         await for (final delta in _streamWithFallback(
-            convo, step < maxSteps - 1 && !noTools, wantsAction || executed.isNotEmpty, me)) {
+            convo, step < maxSteps - 1 && !noTools && !onlyGreeting, wantsAction || executed.isNotEmpty, me)) {
           if (me.cancelled) return;
           if (delta.containsKey('_wait')) {
             yield StatusUpdate('${delta['_why'] ?? 'busy'}, continuing in ${delta['_wait']}s');

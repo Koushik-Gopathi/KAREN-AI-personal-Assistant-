@@ -1,9 +1,12 @@
-/// Whose words go into a WhatsApp or SMS message (issue #42).
+/// Whether a WhatsApp or SMS message may be typed in, and with whose words (issue #42).
 ///
-/// The Brain fills in the message, and may fill in anything: its own question to the user, or a "yes" the user
-/// never gave. So this is checked in code. The user's own words open the chat at once; words Karen wrote are read
-/// out and need a yes in a later turn; with nothing to say, or only Karen's words to the user, she asks first.
+/// The Brain may want to message someone nobody mentioned, with its own question to the user, or with the "hello"
+/// that woke it. So this is checked in code. The user must have asked for a message. When they named the person
+/// and gave the words, the chat opens at once; otherwise the message is read out, with who it is for, and needs a
+/// yes in the next turn. With nothing to say, or only Karen's words to the user, she asks first.
 library;
+
+import 'greetings.dart';
 
 /// What to do with a message the Brain wants typed in.
 sealed class GuardAnswer {}
@@ -32,21 +35,52 @@ class _Waiting {
 }
 
 class MessageGuard {
+  /// The time; tests set their own.
+  static DateTime Function() now = DateTime.now;
+
   _Waiting? _waiting; // the one message that was given to Karen to read out
   (int, Map<String, dynamic>)? _held; // what the Brain was told this turn
   (int, String)? _alsoSaid; // the steps of a saved protocol run this turn: the user's words too
   (int, String)? _before; // what the user said for a message that wasn't opened yet
   int? _asked; // the turn in which the Brain was told to ask what to say
+  DateTime? _at; // when any of these was last set
+
+  /// How long her question, or a message she read out, is still what the user is answering. Later, "hi" or "yes"
+  /// is about something else.
+  static const patience = Duration(minutes: 3);
+
+  void _forgetOld() {
+    if (_at case final at? when now().difference(at) <= patience) return;
+    _waiting = null;
+    _before = null;
+    _asked = null;
+  }
+
+  /// Whether what the user says in [turn] may be the answer to Karen's question about a message.
+  bool expecting(int turn) {
+    _forgetOld();
+    return _asked == turn - 1 || _before?.$1 == turn - 1 || _waiting?.turn == turn - 1;
+  }
 
   /// The user's saved protocol, run in this [turn], has these steps.
   void protocol(int turn, String steps) => _alsoSaid = (turn, steps);
 
   /// The user agreed to [message], but it couldn't be sent: the chat may open with it after a yes to that.
-  void agreed(int turn, String name, String message) =>
-      _waiting = _Waiting((number: '', name: name), message, turn, agreed: true);
+  void agreed(int turn, String name, String message) {
+    _forgetOld();
+    _at = now();
+    _waiting = _Waiting((number: '', name: name), message, turn, agreed: true);
+  }
 
   /// The contact isn't settled yet; what the user [said] still counts next turn.
-  void notYet(int turn, String said) => _before = (turn, _said(turn, said));
+  void notYet(int turn, String said) {
+    if (!expecting(turn) && !_asksForMessage(turn, said)) return;
+    _at = now();
+    _before = (turn, _said(turn, said));
+  }
+
+  /// The user asked to message someone now, or a protocol they saved does.
+  bool _asksForMessage(int turn, String said) => _alsoSaid?.$1 == turn || _messaging.hasMatch(said);
 
   String _said(int turn, String said) => [
         if (_before case (final t, final words) when t == turn - 1) words,
@@ -55,10 +89,11 @@ class MessageGuard {
       ].join('\n');
 
   /// [message] is what the Brain wants typed in, [confirmed] its claim that the user agreed, and [empty] that the
-  /// user wants the chat without a message. [said] is what the user said now; [karenSaid] her last reply and
-  /// [saying] what she said so far this turn.
+  /// user wants the chat without a message. [who] is the person as the Brain called them. [said] is what the user said
+  /// now; [karenSaid] her last reply and [saying] what she said so far this turn.
   GuardAnswer check({
     required Person to,
+    required String who,
     required String message,
     required bool confirmed,
     required bool empty,
@@ -67,6 +102,12 @@ class MessageGuard {
     required String karenSaid,
     String saying = '',
   }) {
+    if (!expecting(turn) && !_asksForMessage(turn, said)) {
+      return HoldMessage({
+        'error': 'The user did not ask to message anyone. Nothing was opened. Answer what they said instead, and '
+            "don't bring up a message.",
+      });
+    }
     final waiting = _waiting;
     // only the very next thing the user says can be the yes, and not in a new Chat
     if (waiting != null && (waiting.turn < turn - 1 || (waiting.turn < turn && karenSaid.isEmpty))) _waiting = null;
@@ -77,7 +118,7 @@ class MessageGuard {
 
     final next = _waiting;
     if (next != null && next.turn < turn && _same(next.to, to) && (_plain(next.message) == _plain(message) || (message.isEmpty && confirmed))) {
-      if (_isYes(said)) {
+      if (isYes(said)) {
         if (next.agreed || wasReadOut(next.message, karenSaid)) {
           _waiting = null;
           return OpenChat(next.message);
@@ -88,13 +129,15 @@ class MessageGuard {
     }
 
     final answering = _asked == turn - 1;
-    if (message.isNotEmpty && isUsersOwn(message, all) && (answering || !_isRequest(message, said))) {
+    final own = message.isNotEmpty && isUsersOwn(message, all) && (answering || !_isRequest(message, said));
+    // "hi" may be the answer to "what should I say?", or just a hello to Karen
+    if (own && _isNamed(to, who, all) && !isBareGreeting(said, '')) {
       _waiting = null;
       return OpenChat(message);
     }
     if (_held case (final t, final told) when t == turn) return HoldMessage(told); // no second try in one turn
-    if (message.isEmpty || _isRequest(message, said) || isQuestionToUser(message) || _isHerReply(message, karenSaid) ||
-        _isHerReply(message, saying)) {
+    if (!own && (message.isEmpty || _isRequest(message, said) || isQuestionToUser(message) || _isHerReply(message, karenSaid) ||
+        _isHerReply(message, saying))) {
       return _ask(to, turn, all);
     }
     return _readOut(to, message, turn, all);
@@ -111,15 +154,25 @@ class MessageGuard {
     return _hold(turn, said, {
       'needs_confirmation': true,
       'opened': 'nothing yet',
-      'will_do': 'Read this to the user word for word, then ask if you should open the chat with it: "$message"',
+      'will_do': 'Tell the user who it is for (${to.name.isEmpty ? to.number : to.name}) and read this word for word, then ask if '
+          'you should open the chat with it: "$message"',
       'after_a_yes': 'call this tool again for the same person with confirmed true and no message',
     });
   }
 
   HoldMessage _hold(int turn, String said, Map<String, dynamic> result) {
+    _at = now();
     _before = (turn, said);
     _held = (turn, result);
     return HoldMessage(result);
+  }
+
+  /// Whether the user said who it is for, by name or number. "Him" or "my friend" is the Brain's guess.
+  static bool _isNamed(Person to, String who, String said) {
+    final theirs = _words(said).toSet(), called = _words(who), name = _words(to.name);
+    final digits = said.replaceAll(RegExp(r'[\s()+-]'), '');
+    if (RegExp(r'\d{7,}').firstMatch(who.replaceAll(RegExp(r'[\s()+-]'), ''))?.group(0) case final number?) return digits.contains(number);
+    return (called.isNotEmpty && called.every(theirs.contains)) || (name.isNotEmpty && theirs.contains(name.first));
   }
 
   static bool _same(Person a, Person b) =>
@@ -178,10 +231,17 @@ double _share(String a, String b) {
 bool _isRequest(String message, String said) => _plain(message) == _plain(said) && _request.hasMatch(message);
 final _request = RegExp(r'^\W*(?:(?:hey|ok|okay|karen|please|can you|could you)\W+)*(?:reply|respond|message|text|whatsapp|sms|send)\b',
     caseSensitive: false);
+
+/// Words for asking Karen to message someone.
+final _messaging = RegExp(
+    r'\b(?:whats ?app|messages?|msg|text|texting|sms|dm|chat|send|tell|say|ask|reply|respond|answer|write|inform|convey|wish|'
+    r'let \w+(?: \w+)? know|cheppu|pampu|pampinchu|bolo|bhejo)\b|'
+    r'చెప్ప|పంప|మెసేజ్|వాట్సాప్|రాయి|बोल|बता|भेज|कह|लिख|मैसेज|संदेश|व्हाट्सएप|व्हाट्सऐप',
+    caseSensitive: false);
 final _wantsOnlyTheChat = RegExp(r'\b(?:open|chat)\b|ఓపెన్|తెరువు|ఓపెన్|खोल|ओपन', caseSensitive: false);
 
 /// A short yes, with nothing in it that changes or stops the message.
-bool _isYes(String said) {
+bool isYes(String said) {
   final words = _words(said);
   return words.length <= 6 && words.any(_yes.contains) && !words.any((w) => _not.contains(w) || _butNo.contains(w));
 }

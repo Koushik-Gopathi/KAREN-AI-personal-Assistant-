@@ -37,7 +37,8 @@ void main() {
     };
     Tools.findContact = (who) async => switch (who) {
           'Arjun' => {'contacts': [{'name': 'Arjun', 'numbers': ['9000000001']}]},
-          'Rahul' => {'contacts': [{'name': 'Rahul', 'numbers': [rahul]}, {'name': 'Rahul CSE', 'numbers': ['9111111111']}]},
+          'Rahul' => {'contacts': [{'name': 'Rahul CSE', 'numbers': [rahul]}]},
+          'Kiran' => {'contacts': [{'name': 'Kiran', 'numbers': ['9222222221']}, {'name': 'Kiran ECE', 'numbers': ['9222222222']}]},
           _ => {'error': 'no contact called $who'},
         };
     MessageTools.source = phone = FakePhone();
@@ -58,7 +59,7 @@ void main() {
     store.protocols.clear();
   });
 
-  Say whatsapp(String? message, {String to = rahul, bool? confirmed, bool? empty, String tool = 'whatsapp_message'}) =>
+  Say whatsapp(String? message, {String to = 'Rahul', bool? confirmed, bool? empty, String tool = 'whatsapp_message'}) =>
       Say.tool(tool, {'number': to, 'message': ?message, 'confirmed': ?confirmed, 'no_message': ?empty});
 
   /// The user says [you]; the Brain does [steps].
@@ -104,6 +105,73 @@ void main() {
     });
   });
 
+  group('nobody asked for a message', () {
+    // what happened on the phone: an old "reply to my friend" in the Chat, then "hello" to wake her
+    Future<void> earlier() => turn('reply to Rahul', [whatsapp(null), const Say('What should I say?')]);
+    late DateTime clock;
+    setUp(() => MessageGuard.now = () => clock = clock.add(const Duration(seconds: 1)));
+    setUp(() => clock = DateTime(2026, 12, 27, 20));
+    tearDown(() => MessageGuard.now = DateTime.now);
+
+    for (final hello in ['Hello', 'hi', 'hii', 'Hey Karen', 'hello there', 'Namaste']) {
+      test('"$hello" only gets a greeting back: the Brain is given no tools at all', () async {
+        await earlier();
+        clock = clock.add(const Duration(minutes: 10));
+        ai.sent.clear();
+        await turn(hello, [const Say('Hello! How can I help?')]);
+        expect(ai.sent.single.body['tools'], isNull);
+        expect(opened, isEmpty);
+      });
+    }
+
+    test('"hello" said as a message by the Brain opens nothing, in any words around it', () async {
+      for (final said in ['hello, how are you?', 'Karen are you there', 'good morning', 'I am coming home', 'what is the time?']) {
+        await turn(said, [whatsapp(said), const Say('Hello!')]);
+        expect(opened, isEmpty, reason: said);
+        expect(told()['error'], contains('did not ask'), reason: said);
+      }
+    });
+
+    test('a greeting right after her question may be the answer, so it is read back', () async {
+      await earlier();
+      await turn('hi', [whatsapp('hi'), const Say('For Rahul: hi. Open it?')]);
+      expect(opened, isEmpty);
+      expect(told()['needs_confirmation'], isTrue);
+      await turn('yes', [whatsapp(null, confirmed: true), const Say('Tap send.')]);
+      expect(typed(), ['hi']);
+    });
+
+    test('her question and a message she read out are forgotten after a few minutes', () async {
+      await earlier();
+      clock = clock.add(const Duration(minutes: 10));
+      await turn("I'll be there at 10", [whatsapp("I'll be there at 10"), const Say('Okay.')]);
+      expect(opened, isEmpty);
+      await turn('tell Rahul what to learn', [whatsapp(draft), const Say("I'd say: '$draft' Okay?")]);
+      clock = clock.add(const Duration(minutes: 10));
+      await turn('yes', [whatsapp(null, confirmed: true), const Say('Okay.')]);
+      expect(opened, isEmpty);
+    });
+
+    test('a person the user did not name is read out first, with who it is for', () async {
+      await turn("tell my friend I'm coming", [whatsapp("I'm coming"), const Say("For Rahul CSE: I'm coming. Okay?")]);
+      expect(opened, isEmpty);
+      expect(told()['will_do'], contains('Rahul CSE'));
+      await turn('yes', [whatsapp(null, confirmed: true), const Say('Tap send.')]);
+      expect(typed(), ["I'm coming"]);
+    });
+
+    test('a waiting reply Offer is not sent by a greeting either', () async {
+      store.planner.addReplyOffer(who: 'Arjun', message: 'Are you coming?', draft: "Yes, I'll be there.", replyKey: 'k',
+          postedAt: DateTime.now(), chat: 'Arjun', isGroup: false);
+      final id = store.planner.waiting().single.id;
+      await turn('anything for me?', [Say.tool('offers_waiting'), const Say("I'd say: 'Yes, I'll be there.' Send it?")]);
+      for (final said in ['hello, how are you?', 'what is the time?']) {
+        await turn(said, [Say.tool('answer_offer', {'id': id, 'decision': 'yes'}), const Say("I'd say: 'Yes, I'll be there.' Send it?")]);
+        expect(phone.sent, isEmpty, reason: said);
+      }
+    });
+  });
+
   test("the user's own words open the chat at once", () async {
     await turn("WhatsApp Rahul I'm running late", [whatsapp("I'm running late."), const Say('Tap send.')]);
     expect(typed(), ["I'm running late."]);
@@ -111,17 +179,19 @@ void main() {
   });
 
   test('words said before the contact was settled still count', () async {
-    await turn("WhatsApp Rahul I'm running late", [whatsapp("I'm running late", to: 'Rahul'), const Say('Which number?')]);
+    await turn("WhatsApp Kiran I'm running late", [whatsapp("I'm running late", to: 'Kiran'), const Say('Which Kiran?')]);
     expect(told()['choose'], isTrue);
     expect(opened, isEmpty);
-    await turn(rahul, [whatsapp("I'm running late"), const Say('Tap send.')]);
+    await turn('the ECE one', [whatsapp("I'm running late", to: '9222222222'), const Say("For Kiran ECE: I'm running late. Open it?")]);
+    expect(opened, isEmpty, reason: 'the Brain picked the person, so it is read out');
+    await turn('yes', [whatsapp(null, to: '9222222222', confirmed: true), const Say('Tap send.')]);
     expect(typed(), ["I'm running late"]);
   });
 
   test('a saved protocol is in the words the user saved', () async {
     store.saveProtocol('home time', ["WhatsApp $rahul I'm on my way home"]);
     await turn('home time',
-        [Say.tool('run_protocol', {'name': 'home time'}), whatsapp("I'm on my way home"), const Say('Done.')]);
+        [Say.tool('run_protocol', {'name': 'home time'}), whatsapp("I'm on my way home", to: rahul), const Say('Done.')]);
     expect(typed(), ["I'm on my way home"]);
   });
 
