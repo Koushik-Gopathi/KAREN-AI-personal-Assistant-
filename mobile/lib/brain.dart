@@ -231,6 +231,7 @@ class Brain {
 
   static String _outcome(String name, Map<String, dynamic> result) {
     if (result['needs_confirmation'] == true) return 'waiting for your OK';
+    if (result['ask_user'] != null) return 'waiting for your words';
     if (result['error'] != null) return 'failed';
     if (name == 'run_command' && result['exit_code'] != null && result['exit_code'] != 0) {
       return 'exit code ${result['exit_code']}';
@@ -393,7 +394,7 @@ class Brain {
           final openBefore = _chats.open;
           final result = c['name'] == ScreenTools.question
               ? ScreenTools.unreadable((await screen)?.problem ?? 'off')
-              : await tools.run(c['name']!, args, userText, _turn, lastReply);
+              : await tools.run(c['name']!, args, userText, _turn, lastReply, saying: finalText);
           if (c['name'] == ChatTools.name && !identical(_chats.open, openBefore)) moved = '${args['action']}';
           if (c['name'] == 'run_protocol' && result['steps'] is List) startProtocol(result);
           final step = (toolStatus(c['name']!, args), _outcome(c['name']!, result));

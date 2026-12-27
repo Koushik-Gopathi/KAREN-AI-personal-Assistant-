@@ -9,11 +9,14 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'chat_tools.dart';
 import 'config.dart';
+import 'message_guard.dart';
 import 'message_tools.dart';
+import 'messages.dart' show messageWords;
 import 'phone_assistant.dart';
 import 'phone_skills.dart';
 import 'planner_tools.dart';
 import 'screen_tools.dart';
+import 'store.dart';
 import 'vision.dart';
 
 const _browserUa =
@@ -50,10 +53,23 @@ final phoneTools = [
       ['url']),
   _tool('call_number', "Open the phone's dialer ready to call a contact or number (the user taps call).",
       {'number': _str('contact name from the phone, or a phone number')}, ['number']),
-  _tool('send_sms', 'Open an SMS to a contact or number with the message filled in; the user taps send.',
-      {'number': _str('contact name or phone number'), 'message': _str('text')}, ['number', 'message']),
-  _tool('whatsapp_message', 'Open a WhatsApp chat with a contact or number with the message filled in; the user taps send.',
-      {'number': _str('contact name or number with country code'), 'message': _str('text')}, ['number', 'message']),
+  _tool('send_sms', 'Open an SMS with the message filled in; the user taps send. Same rules as whatsapp_message.', {
+    'number': _str('contact name or phone number'),
+    'message': {'type': 'string'},
+    'confirmed': {'type': 'boolean'},
+    'no_message': {'type': 'boolean'},
+  }, ['number']),
+  _tool(
+      'whatsapp_message',
+      'Open a WhatsApp chat with the message filled in; the user taps send. '
+          "If the user hasn't said what to write, leave message out. Never put your words to the user in it.",
+      {
+        'number': _str('contact name or number with country code'),
+        'message': _str("in the user's words where they gave them"),
+        'confirmed': {'type': 'boolean', 'description': 'true only after a yes to the message you read out'},
+        'no_message': {'type': 'boolean', 'description': 'true only to just open the chat'},
+      },
+      ['number']),
   _tool('set_alarm', 'Set an alarm on the phone.', {
     'hour': {'type': 'integer', 'description': '0-23'},
     'minute': {'type': 'integer', 'description': '0-59'},
@@ -107,12 +123,18 @@ class Tools {
   final AnviConfig cfg;
   final http.Client client;
   late final PcBridge pc = PcBridge(cfg);
+  final _guard = MessageGuard();
+
+  /// Looks a name up in the phone's contacts; tests swap in a fake.
+  static Future<Map<String, dynamic>> Function(String who) findContact = PhoneSkills.findContact;
   Tools(this.cfg, this.client);
 
+  /// [saying] is what Karen has said so far in this turn.
   Future<Map<String, dynamic>> run(String name, Map<String, dynamic> args, String userText, int turn,
-      String lastReply) async {
+      String lastReply, {String saying = ''}) async {
     args.removeWhere((_, v) => v == null || v == '');
     String arg(String k) => '${args[k] ?? ''}';
+    bool flag(String k) => args[k] == true || arg(k) == 'true';
     int number(String k) => (args[k] is num) ? (args[k] as num).round() : int.tryParse(arg(k)) ?? 0;
     try {
       switch (name) {
@@ -125,16 +147,37 @@ class Tools {
         case 'speed_test':
           return await speedTest();
         case 'open_link':
+          if (opensMessage(arg('url'))) {
+            return {'error': 'nothing was opened: use whatsapp_message or send_sms for a message, never a link'};
+          }
           return await PhoneActions.openLink(arg('url'));
         case 'call_number' || 'send_sms' || 'whatsapp_message':
+          final offer = name == 'call_number' ? null : _replyOfferFor(arg('number'), userText);
+          if (offer != null) return offer;
           final resolved = await _numberFor(arg('number'), whatsapp: name == 'whatsapp_message');
-          if (resolved.containsKey('error') || resolved.containsKey('choose')) return resolved;
+          if (resolved.containsKey('error') || resolved.containsKey('choose')) {
+            _guard.notYet(turn, userText);
+            return resolved;
+          }
           final to = resolved['number'] as String;
+          var message = '';
+          if (name != 'call_number') {
+            final answer = _guard.check(
+                to: (number: to, name: '${resolved['contact'] ?? ''}'),
+                message: arg('message'), confirmed: flag('confirmed'), empty: flag('no_message'),
+                turn: turn, said: userText, karenSaid: lastReply, saying: saying);
+            switch (answer) {
+              case HoldMessage(:final result):
+                return result;
+              case OpenChat(message: final words):
+                message = words;
+            }
+          }
           final result = name == 'call_number'
               ? await PhoneActions.dial(to)
               : name == 'send_sms'
-                  ? await PhoneActions.sms(to, arg('message'))
-                  : await PhoneActions.whatsapp(to, arg('message'));
+                  ? await PhoneActions.sms(to, message)
+                  : await PhoneActions.whatsapp(to, message);
           return {...result, if (resolved['contact'] != null) 'contact': resolved['contact']};
         case 'set_alarm':
           return await PhoneActions.alarm(number('hour'), number('minute'), arg('label'));
@@ -148,9 +191,21 @@ class Tools {
           if (name == ChatTools.name) return await ChatTools.run(args);
           if (name == ScreenTools.icon) return await ScreenTools.run(args);
           if (name == PhoneAssistantTools.name) return await PhoneAssistantTools.run(args);
-          if (PlannerTools.names.contains(name)) return await PlannerTools.run(name, args);
+          if (name == 'answer_offer') {
+            final hold = _holdReply(number('id'), arg('decision'), arg('draft'), flag('confirmed'), userText, lastReply);
+            if (hold != null) return hold;
+          }
+          if (PlannerTools.names.contains(name)) {
+            final result = await PlannerTools.run(name, args);
+            if (result['offer_instead'] != null) _guard.agreed(turn, '${result['number']}', '${result['message']}');
+            return result;
+          }
           if (MessageTools.names.contains(name)) return await MessageTools.run(name, args);
-          if (PhoneSkills.names.contains(name)) return await PhoneSkills.run(name, args);
+          if (PhoneSkills.names.contains(name)) {
+            final result = await PhoneSkills.run(name, args);
+            if (name == 'run_protocol' && result['steps'] is List) _guard.protocol(turn, (result['steps'] as List).join('\n'));
+            return result;
+          }
           return await pc.call(name, args, userText, turn, lastReply);
       }
     } catch (e) {
@@ -158,12 +213,45 @@ class Tools {
     }
   }
 
+  /// "Reply to Arjun" while a reply Offer for him is waiting: that one is answered, without opening WhatsApp.
+  static Map<String, dynamic>? _replyOfferFor(String who, String userText) {
+    if (who.trim().isEmpty || !RegExp(r'\b(reply|respond|answer)\b', caseSensitive: false).hasMatch(userText)) return null;
+    final name = who.trim().toLowerCase();
+    final offer = Store.instance.planner.waiting().where((o) =>
+        o.kind == 'reply' && !o.isGroup && (o.who.toLowerCase() == name || o.who.toLowerCase().split(' ').first == name)).firstOrNull;
+    return offer == null
+        ? null
+        : {
+            'reply_offer_waiting': offer.id,
+            'instruction': 'Nothing was opened: a reply Offer from ${offer.who} is waiting. If the user said what to write, '
+                'call answer_offer with this id, decision yes and their words as draft; else read it out with offers_waiting.',
+          };
+  }
+
+  /// A reply goes out straight from the notification, so its words must have been read to the user in Karen's last
+  /// reply: the Brain can't look one up, or change one, and say yes to it in the same turn.
+  static Map<String, dynamic>? _holdReply(
+      int id, String decision, String draft, bool confirmed, String userText, String lastReply) {
+    final offer = Store.instance.planner.waiting().where((o) => o.id == id && o.kind == 'reply').firstOrNull;
+    if (offer == null || decision != 'yes') return null;
+    final changed = draft.isNotEmpty && draft != offer.draft;
+    if (changed && isQuestionToUser(draft) && !isUsersOwn(draft, userText)) return askWhatToSay(offer.who);
+    final sends = !changed || (confirmed && draft == offer.readBack);
+    final words = changed ? draft : offer.draft;
+    if (!sends || wasReadOut(words, lastReply)) return null;
+    return {
+      'needs_confirmation': true,
+      'will_do': "Read this to the user word for word, then ask if you should send it to ${offer.who}: '$words'",
+      messageWords: [offer.message, words],
+    };
+  }
+
   /// A phone number from a contact name (or the number itself).
   Future<Map<String, dynamic>> _numberFor(String who, {required bool whatsapp}) async {
     if (RegExp(r'^[\d\s()+-]{6,}$').hasMatch(who)) {
       return {'number': _withCountryCode(who, whatsapp)};
     }
-    final found = await PhoneSkills.findContact(who);
+    final found = await findContact(who);
     if (found.containsKey('error')) return found;
     final contacts = (found['contacts'] as List).cast<Map>();
     final numbers = [for (final c in contacts) for (final n in c['numbers'] as List) (c['name'], '$n')];
@@ -595,8 +683,11 @@ class PcBridge {
 class PhoneActions {
   static String _digits(String n) => n.replaceAll(RegExp(r'[^\d+]'), '');
 
+  /// Opens a link in the app it belongs to; tests swap in a fake.
+  static Future<bool> Function(Uri uri) open = (uri) => launchUrl(uri, mode: LaunchMode.externalApplication);
+
   static Future<Map<String, dynamic>> _open(Uri uri, String what) async {
-    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    final ok = await open(uri);
     return ok ? {'opened': what} : {'error': 'no app on this phone can open $what'};
   }
 
@@ -613,15 +704,19 @@ class PhoneActions {
     return r.containsKey('error') ? r : {...r, 'note': 'the number is ready; the user taps call'};
   }
 
+  static String _typed(String message) =>
+      message.isEmpty ? 'the chat is open with nothing typed in' : 'message is typed in; the user taps send';
+
   static Future<Map<String, dynamic>> sms(String number, String message) async {
-    final r = await _open(Uri(scheme: 'sms', path: _digits(number), queryParameters: {'body': message}), 'messages');
-    return r.containsKey('error') ? r : {...r, 'note': 'message is typed in; the user taps send'};
+    final r = await _open(
+        Uri(scheme: 'sms', path: _digits(number), queryParameters: message.isEmpty ? null : {'body': message}), 'messages');
+    return r.containsKey('error') ? r : {...r, 'note': _typed(message)};
   }
 
   static Future<Map<String, dynamic>> whatsapp(String number, String message) async {
     final digits = _digits(number).replaceAll('+', '');
-    final r = await _open(Uri.https('wa.me', '/$digits', {'text': message}), 'WhatsApp');
-    return r.containsKey('error') ? r : {...r, 'note': 'message is typed in; the user taps send'};
+    final r = await _open(Uri.https('wa.me', '/$digits', message.isEmpty ? null : {'text': message}), 'WhatsApp');
+    return r.containsKey('error') ? r : {...r, 'note': _typed(message)};
   }
 
   static Future<Map<String, dynamic>> alarm(int hour, int minute, String label) async {
