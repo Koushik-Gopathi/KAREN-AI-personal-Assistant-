@@ -57,6 +57,24 @@ bool isSleepCommand(String t) {
   return n.replaceAll(_wakeRe, ' ').trim().split(' ').where((w) => w.isNotEmpty && !_sleepWords.contains(w)).isEmpty;
 }
 
+/// A greeting at the start of what was heard: "hello", "hey", "hi", "hii", "hai", "namaste" (and "hey there").
+final _greetingRe = RegExp(r'^\W*(?:hey+|hello+|helo|hallo|hi+|hai|namaste|namaskaram)\b(?:[\s,.!]*there\b)?[\s,.!]*',
+    caseSensitive: false);
+
+/// What to do with what was heard while Karen sleeps: null to stay asleep, or the request to wake up with ('' for
+/// none). Her name always wakes her. While her app is open, a greeting at the start does too; in the background,
+/// where the mic may pick up anyone, only her name does.
+String? wakeRequest(String heard, {required bool onScreen}) {
+  if (hasWakeWord(heard)) {
+    final request = afterWakeWord(heard);
+    return isSleepCommand(heard) && request.isNotEmpty ? null : request;
+  }
+  final greeting = onScreen ? _greetingRe.firstMatch(heard) : null;
+  if (greeting == null) return null;
+  final rest = heard.substring(greeting.end).trim();
+  return rest.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length >= 2 ? rest : '';
+}
+
 /// "Karen, what's the time?" -> "what's the time?"
 String afterWakeWord(String t) {
   final m = _wakeRe.firstMatch(t);
@@ -164,9 +182,8 @@ class Assistant extends ChangeNotifier {
     _checkingWake = true;
     try {
       final text = await deepgram.transcribe(wav, wake: true);
-      if (!awake && hasWakeWord(text) && !(isSleepCommand(text) && afterWakeWord(text).isNotEmpty)) {
-        await wakeUp(afterWakeWord(text));
-      }
+      final request = wakeRequest(text, onScreen: !_offScreen);
+      if (!awake && request != null) await wakeUp(request);
     } catch (_) {
       // offline for a moment: keep listening
     } finally {

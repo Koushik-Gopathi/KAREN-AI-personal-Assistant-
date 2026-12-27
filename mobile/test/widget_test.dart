@@ -13,6 +13,24 @@ void main() {
     expect(afterWakeWord('Hey, Karen. What is the time?'), 'What is the time?');
   });
 
+  test('while Karen is open, a greeting wakes her too; in the background only her name does', () {
+    expect(wakeRequest('Hello', onScreen: true), '');
+    expect(wakeRequest('Hey!', onScreen: true), '');
+    expect(wakeRequest('hii', onScreen: true), '');
+    expect(wakeRequest('Hai there', onScreen: true), '');
+    expect(wakeRequest('Namaste', onScreen: true), '');
+    expect(wakeRequest('Hello, what is the time?', onScreen: true), 'what is the time?');
+    expect(wakeRequest('Hey Karen, open WhatsApp', onScreen: true), 'open WhatsApp');
+    for (final heard in ['Hello', 'hey', 'Hi, what is the time?']) {
+      expect(wakeRequest(heard, onScreen: false), isNull, reason: heard);
+    }
+    expect(wakeRequest('Hey Karen', onScreen: false), '');
+    expect(wakeRequest('Karen, what is the time?', onScreen: false), 'what is the time?');
+    // only at the start: someone nearby saying it in passing doesn't count
+    expect(wakeRequest('I said hello to him', onScreen: true), isNull);
+    expect(wakeRequest('this is my history notes', onScreen: true), isNull);
+  });
+
   test('custom wake word from settings', () {
     Store.instance.setWakeWord('Jarvis');
     expect(hasWakeWord('Hey Jarvis, what time is it'), isTrue);
