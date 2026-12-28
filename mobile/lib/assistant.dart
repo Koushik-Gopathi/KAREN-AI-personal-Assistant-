@@ -114,6 +114,7 @@ class Assistant extends ChangeNotifier {
   int _gen = 0;
   bool _checkingWake = false;
   Timer? _errorTimer;
+  bool _closed = false; // disposed: what was still under way must not start the mic or a timer again
 
   Assistant(this.cfg, {http.Client? client, MicListener? mic, Speaker? speaker, ScreenReader? screen, KarenIcon? icon})
       : client = client ?? http.Client(),
@@ -154,7 +155,13 @@ class Assistant extends ChangeNotifier {
     notifyListeners();
   }
 
+  @override
+  void notifyListeners() {
+    if (!_closed) super.notifyListeners();
+  }
+
   void _showError(String message) {
+    if (_closed) return;
     Diag.error(message);
     Sounds.play('error');
     error = message.length > 90 ? '${message.substring(0, 90)}…' : message;
@@ -168,7 +175,7 @@ class Assistant extends ChangeNotifier {
 
   // --- sleep / wake ---------------------------------------------------------
   Future<void> startPassive() async {
-    if (awake || paused || _iconTurn) return;
+    if (_closed || awake || paused || _iconTurn) return;
     _plainMic();
     mic.asleep = true;
     mic.onUtterance = _onWakeCandidate;
@@ -318,7 +325,7 @@ class Assistant extends ChangeNotifier {
 
   // --- listening --------------------------------------------------------------
   Future<void> listen() async {
-    if (!awake) return;
+    if (_closed || !awake) return;
     _setMode(OrbMode.listening);
     if (paused) return; // resume() starts the mic
     _resting ??= Timer(restAfter, _rest);
@@ -427,6 +434,7 @@ class Assistant extends ChangeNotifier {
   bool _leaving = false;
 
   Future<void> ask(String text, {Future<ScreenText>? screen}) async {
+    if (_closed) return;
     final gen = ++_gen;
     _leaving = false;
     _readyAnswer = null;
@@ -594,6 +602,7 @@ class Assistant extends ChangeNotifier {
   }
 
   Future<void> _onIcon(String event) async {
+    if (_closed) return;
     switch (event) {
       case 'tapped':
         await _iconTapped();
@@ -829,7 +838,10 @@ class Assistant extends ChangeNotifier {
 
   @override
   void dispose() {
+    _closed = true;
+    _gen++;
     _stopResting();
+    _errorTimer?.cancel();
     _iconSilence?.cancel();
     mic.stop();
     player.stop();

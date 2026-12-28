@@ -15,13 +15,13 @@ import 'package:http/testing.dart';
 import 'fake_speaker.dart';
 
 class FakeMic extends MicListener {
-  bool on = false, hearingSomeone = false;
+  bool on = false, hearingSomeone = false, refused = false;
   @override
   bool get hearing => hearingSomeone;
   @override
   bool get running => on;
   @override
-  Future<bool> start() async => on = true;
+  Future<bool> start() async => on = !refused;
   @override
   Future<void> stop() async => on = false;
 }
@@ -182,5 +182,37 @@ void main() {
     expect(k.awake, isFalse);
     expect(k.passive, isTrue); // still wakes on her name while on screen
     k.dispose();
+  });
+
+  // testWidgets fails when a timer is still waiting at the end.
+  group('once she is closed, nothing goes on:', () {
+    testWidgets('an error that is still shown', (tester) async {
+      mic.refused = true;
+      final k = karen()..awake = false;
+      await k.startPassive();
+      expect(k.error, contains('microphone'));
+      k.dispose();
+    });
+
+    testWidgets('an answer that is still on its way', (tester) async {
+      thinking = Completer<void>();
+      final k = karen();
+      unawaited(k.ask('how is the weather'));
+      await tester.pump();
+      k.dispose();
+      thinking!.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(phone.log, isEmpty);
+      expect(mic.on, isFalse);
+    });
+
+    testWidgets('going to sleep', (tester) async {
+      final k = karen();
+      await k.listen();
+      final sleep = k.goToSleep();
+      k.dispose();
+      await sleep;
+      expect(mic.on, isFalse);
+    });
   });
 }
