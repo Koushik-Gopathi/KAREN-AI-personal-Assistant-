@@ -77,11 +77,14 @@ class TriageState {
 
   Map<String, dynamic> toJson() => {'last_checked_id': lastCheckedId, 'spend_day': spendDay, 'spent_today': spentToday};
 
-  static TriageState fromJson(Map<String, dynamic> json) => TriageState(
-        lastCheckedId: (json['last_checked_id'] as num?)?.toInt() ?? 0,
-        spendDay: '${json['spend_day'] ?? ''}',
-        spentToday: (json['spent_today'] as num?)?.toDouble() ?? 0,
-      );
+  static TriageState fromJson(Map json) {
+    num number(String key) => json[key] is num ? json[key] : 0;
+    return TriageState(
+      lastCheckedId: number('last_checked_id').toInt(),
+      spendDay: '${json['spend_day'] ?? ''}',
+      spentToday: number('spent_today').toDouble(),
+    );
+  }
 }
 
 /// A question to the user that Karen can answer with a reply Offer: the message and her draft.

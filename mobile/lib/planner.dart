@@ -4,6 +4,8 @@
 /// Planner and return [Effect]s (calendar events to add or delete, replies to send) for the app to carry out.
 library;
 
+import 'safe_file.dart' show readEach;
+
 class Deadline {
   final String id;
   String title;
@@ -454,27 +456,33 @@ class Planner {
         ],
       };
 
-  static Planner fromJson(Map<String, dynamic> json) {
+  /// Entries that can't be read are left out and counted by [onBad].
+  static Planner fromJson(Map json, {void Function()? onBad}) {
     DateTime? date(Object? v) => v == null ? null : DateTime.parse('$v');
     final p = Planner();
-    p._nextId = json['next_id'] as int? ?? 1;
-    p.neverKinds.addAll([for (final k in json['never'] as List? ?? []) '$k']);
-    for (final m in json['deadlines'] as List? ?? []) {
-      p.deadlines.add(Deadline(m['id'], m['title'], m['kind'], m['subject'] ?? '', DateTime.parse(m['due']),
+    if (json['never'] is List) p.neverKinds.addAll([for (final k in json['never']) '$k']);
+    p.deadlines.addAll(readEach(json['deadlines'], (m) =>
+        Deadline(m['id'], m['title'], m['kind'], m['subject'] ?? '', DateTime.parse(m['due']),
           [for (final s in m['sources'] as List) '$s'])
-        ..done = m['done'] == true);
-    }
-    for (final m in json['offers'] as List? ?? []) {
-      p.offers.add(Offer(m['id'], m['kind'], m['deadline'],
+        ..done = m['done'] == true, onBad));
+    p.offers.addAll(readEach(json['offers'], (m) {
+      if (m['kind'] != 'reply' && m['deadline'] == null || m['kind'] == 'date change' && m['new_due'] == null) {
+        throw const FormatException('says nothing');
+      }
+      return Offer(m['id'], m['kind'], m['deadline'],
           times: [for (final t in m['times'] as List? ?? []) DateTime.parse(t)], newDue: date(m['new_due']),
           source: m['source'] ?? '', who: m['who'] ?? '', message: m['message'] ?? '', draft: m['draft'] ?? '',
           replyKey: m['reply_key'] ?? '', postedAt: date(m['posted_at']), isGroup: m['group'] == true)
         ..readBack = m['read_back']
         ..status = m['status']
-        ..closedAt = date(m['closed_at']));
-    }
-    for (final m in json['calendar'] as List? ?? []) {
-      p.calendar.add(CalendarEntry(m['deadline'], DateTime.parse(m['at']), m['kind'] ?? 'reminder', m['event']));
+        ..closedAt = date(m['closed_at']);
+    }, onBad));
+    p.calendar.addAll(readEach(json['calendar'],
+        (m) => CalendarEntry(m['deadline'], DateTime.parse(m['at']), m['kind'] ?? 'reminder', m['event']), onBad));
+    if (json['next_id'] case final int next) p._nextId = next;
+    // a number is never given twice, or an answer could go to the wrong Offer
+    for (final used in [for (final o in p.offers) o.id, for (final d in p.deadlines) int.tryParse(d.id.replaceFirst('d', '')) ?? 0]) {
+      if (used >= p._nextId) p._nextId = used + 1;
     }
     return p;
   }

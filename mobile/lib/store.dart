@@ -1,10 +1,11 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
 import 'chats.dart';
+import 'diag.dart';
 import 'planner.dart';
+import 'safe_file.dart';
 import 'triage.dart';
 
 /// Karen's saved state on the phone: settings and long-term memory in one JSON file in the app's private
@@ -58,33 +59,50 @@ class Store {
   /// 2: background listening became off unless chosen, so a "true" saved as the old default doesn't count.
   static const _settingsVersion = 2;
 
-  File? _file;
+  SafeFile? _file;
 
   Future<void> load() async {
     final dir = await getApplicationDocumentsDirectory();
-    _file = File('${dir.path}/karen_state.json');
+    await _writing;
+    _file = SafeFile('${dir.path}/karen_state.json');
     _oldHistory = [];
-    try {
-      final data = jsonDecode(await _file!.readAsString());
-      final s = Map<String, dynamic>.from(data['settings'] ?? {});
-      wakeWord = s['wake_word'] ?? wakeWord;
-      voice = voices.containsKey(s['voice']) ? s['voice'] : voice;
-      language = languages.containsKey(s['language']) ? s['language'] : language;
-      speakReplies = s['speak_replies'] ?? speakReplies;
-      if ((s['version'] ?? 1) >= 2) backgroundListening = s['background_listening'] ?? backgroundListening;
-      screenIcon = s['screen_icon'] ?? screenIcon;
-      phoneAssistant = s['phone_assistant'] ?? phoneAssistant;
-      bargeIn = s['barge_in'] ?? bargeIn;
-      sounds = s['sounds'] ?? sounds;
-      brain = brains.containsKey(s['brain']) ? s['brain'] : brain;
-      creditFinishedSaid = s['credit_finished_said'] == true;
-      memories.addAll((data['memories'] as List? ?? []).map((m) => Map<String, dynamic>.from(m)));
-      _oldHistory = data['history'] as List? ?? [];
-      (data['protocols'] as Map? ?? {}).forEach((k, v) => protocols['$k'] = Map<String, dynamic>.from(v as Map));
-      if (data['planner'] is Map) planner = Planner.fromJson(Map<String, dynamic>.from(data['planner']));
-      if (data['triage'] is Map) triage = TriageState.fromJson(Map<String, dynamic>.from(data['triage']));
-    } catch (_) {
-      // first run or unreadable file: keep defaults
+    final data = await _file!.read((json) => json as Map) ?? {}; // empty on the first run: keep the defaults
+    var bad = 0;
+    Map section(String name) {
+      if (data[name] is! Map?) bad++;
+      return data[name] is Map ? data[name] : {};
+    }
+
+    final s = section('settings');
+    T setting<T>(String name, T now) => s[name] is T ? s[name] : now;
+    wakeWord = setting('wake_word', wakeWord);
+    voice = voices.containsKey(s['voice']) ? s['voice'] : voice;
+    language = languages.containsKey(s['language']) ? s['language'] : language;
+    speakReplies = setting('speak_replies', speakReplies);
+    if (setting<num>('version', 1) >= 2) backgroundListening = setting('background_listening', backgroundListening);
+    screenIcon = setting('screen_icon', screenIcon);
+    phoneAssistant = setting('phone_assistant', phoneAssistant);
+    bargeIn = setting('barge_in', bargeIn);
+    sounds = setting('sounds', sounds);
+    brain = brains.containsKey(s['brain']) ? s['brain'] : brain;
+    creditFinishedSaid = s['credit_finished_said'] == true;
+    memories.addAll(readEach(data['memories'], (m) {
+      if (m['fact'] is! String) throw const FormatException('no fact');
+      return Map<String, dynamic>.from(m);
+    }, () => bad++));
+    if (data['history'] is List) _oldHistory = data['history'];
+    section('protocols').forEach((key, p) {
+      if (p is Map && p['name'] is String && p['steps'] is List) {
+        protocols['$key'] = {...Map<String, dynamic>.from(p), if (p['runs'] is! num) 'runs': 0};
+      } else {
+        bad++;
+      }
+    });
+    if (data.containsKey('planner')) planner = Planner.fromJson(section('planner'), onBad: () => bad++);
+    if (data.containsKey('triage')) triage = TriageState.fromJson(section('triage'));
+    if (bad > 0) {
+      Diag.error("saved data: $bad entries couldn't be read");
+      _file!.keepOriginal();
     }
     try {
       if (await chats.load(dir, oldHistory: _oldHistory)) _oldHistory = [];
@@ -93,11 +111,34 @@ class Store {
     }
   }
 
-  Future<void> save() async {
-    final file = _file;
-    if (file == null) return;
-    final tmp = File('${file.path}.tmp');
-    await tmp.writeAsString(jsonEncode({
+  Future<void> _writing = Future.value();
+  Future<bool>? _waiting; // a save that hasn't begun yet: it will write whatever is newest by then
+
+  /// Saves the state as it is when its turn comes, one save after another. False when it couldn't be saved.
+  Future<bool> save() {
+    if (_file == null) return Future.value(true); // not loaded: nothing is kept
+    return _waiting ??= _saveNext();
+  }
+
+  Future<bool> _saveNext() {
+    final done = _writing.then((_) async {
+      _waiting = null;
+      try {
+        await _file!.write(_state());
+        return true;
+      } catch (e) {
+        Diag.error('saving: $e');
+        return false;
+      }
+    });
+    _writing = done;
+    return done;
+  }
+
+  /// Completes when everything saved so far is on the phone, or has failed.
+  Future<void> get settled => _writing;
+
+  String _state() => jsonEncode({
       'settings': {
         'version': _settingsVersion,
         'wake_word': wakeWord,
@@ -117,9 +158,7 @@ class Store {
       'protocols': protocols,
       'planner': planner.toJson(),
       'triage': triage.toJson(),
-    }));
-    await tmp.rename(file.path);
-  }
+    });
 
   String? setWakeWord(String word) {
     final clean = word.replaceAll(RegExp(r'[^A-Za-z ]'), '').trim();
