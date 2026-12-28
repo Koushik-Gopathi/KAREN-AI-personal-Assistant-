@@ -281,6 +281,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const _documents = {'.pdf', '.docx', '.pptx', '.doc', '.ppt'};
 
   Future<void> _onShared(Map<String, dynamic> shared) async {
+    await StayOn.hold('share'); // a photo or document takes a while to read, before the question about it starts
+    try {
+      await _askAboutShared(shared);
+    } finally {
+      await StayOn.release('share');
+    }
+  }
+
+  Future<void> _askAboutShared(Map<String, dynamic> shared) async {
     final text = '${shared['text'] ?? ''}'.trim();
     final files = (shared['files'] as List? ?? []).map((f) => Map<String, dynamic>.from(f as Map)).toList();
     final parts = <String>[];

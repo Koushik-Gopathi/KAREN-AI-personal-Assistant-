@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.FLASHLIGHT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- lets Karen open apps ("open WhatsApp") while she runs in the background -->
@@ -63,6 +65,11 @@
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="microphone"
+            android:exported="false" />
+        <!-- keeps Karen running, without the mic, while she finishes an answer after the user left her app -->
+        <service
+            android:name=".StayOnService"
+            android:foregroundServiceType="dataSync|mediaPlayback"
             android:exported="false" />
         <!-- reads the text on the screen when the user asks Karen about it (user allows it in Accessibility);
              Android keeps it running, so it has a small process of its own, without Flutter -->

@@ -260,7 +260,8 @@ class Assistant extends ChangeNotifier {
 
   /// Remembers what she is working on while the user is away, in case Android stops her before it is done.
   void _markUnfinished() {
-    final question = _asked?.split('\n').first.trim();
+    // of something shared, only what it is: "I shared the file "notes.txt". Its text:" and then all of it
+    final question = _asked?.split('\n').first.trim().replaceFirst(RegExp(r'(\. Its text)?:$'), '');
     if (question == null || !_offScreen) return;
     Store.instance.unfinished = question.length > 100 ? '${question.substring(0, 100).trimRight()}…' : question;
     unawaited(Store.instance.save());

@@ -4,7 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
+import android.util.Log
 import com.koushik.anvi.messages.MessageWork
 import com.koushik.anvi.messages.MessagesChannel
 import com.koushik.anvi.messages.NotificationAccess
@@ -26,9 +30,8 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val ENGINE_ID = "karen"
 
-        /** Set from Dart: true while background listening or Karen's icon is on. */
-        @Volatile
-        var keepAlive = false
+        /** Decides whether her engine goes on without her window. */
+        private val stayOn get() = StayOnService.stayOn
 
         /** The phone's own voice, for Karen's one engine. */
         private var voice: PhoneVoice? = null
@@ -42,11 +45,12 @@ class MainActivity : FlutterActivity() {
             // before Dart starts, so that the long-press which started it reaches Dart
             ScreenChannel.attach(messenger, app)
             MessagesChannel.attach(messenger, app)
+            StayOnService.attach(messenger, app)
             (voice ?: PhoneVoice(app).also { voice = it }).attach(messenger)
             // until her window opens and takes this channel over (configureFlutterEngine)
             MethodChannel(messenger, "karen/share").setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "keepAlive" -> keepAlive = call.arguments == true
+                    "keepAlive" -> stayOn.listening = call.arguments == true
                     "takeShared" -> {}
                     else -> return@setMethodCallHandler result.notImplemented()
                 }
@@ -56,6 +60,20 @@ class MainActivity : FlutterActivity() {
             FlutterEngineCache.getInstance().put(ENGINE_ID, engine)
             return engine
         }
+
+        /** Karen finished what she stayed on for after her window was closed. Not in the middle of her own call. */
+        fun closeEngine() {
+            Handler(Looper.getMainLooper()).post {
+                if (windows > 0 || stayOn.held || stayOn.keepsEngine) return@post
+                val engine = FlutterEngineCache.getInstance().get(ENGINE_ID) ?: return@post
+                FlutterEngineCache.getInstance().remove(ENGINE_ID)
+                voice?.shutdown()
+                engine.destroy()
+                Log.i("KarenStayOn", "engine closed")
+            }
+        }
+
+        private var windows = 0
     }
 
     private var channel: MethodChannel? = null
@@ -67,14 +85,31 @@ class MainActivity : FlutterActivity() {
         return engine(context)
     }
 
-    override fun shouldDestroyEngineWithHost(): Boolean = !keepAlive
+    override fun shouldDestroyEngineWithHost(): Boolean = !stayOn.keepsEngine
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        windows++
+        stayOn.windowOpened()
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        stayOn.windowInFront(true)
+    }
+
+    override fun onPause() {
+        stayOn.windowInFront(false) // still visible: the last moment a service may be started
+        super.onPause()
+    }
 
     override fun onDestroy() {
-        if (!keepAlive) {
+        if (!stayOn.keepsEngine) {
             FlutterEngineCache.getInstance().remove(ENGINE_ID)
             voice?.shutdown()
         }
         super.onDestroy()
+        if (--windows == 0) stayOn.windowClosed()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -87,7 +122,7 @@ class MainActivity : FlutterActivity() {
                         pending = null
                     }
                     "keepAlive" -> {
-                        keepAlive = call.arguments == true
+                        stayOn.listening = call.arguments == true
                         result.success(null)
                     }
                     // these two ask the :messages process, off the main thread
