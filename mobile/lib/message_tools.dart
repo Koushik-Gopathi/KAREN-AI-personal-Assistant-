@@ -25,7 +25,7 @@ class MessageTools {
     _tool(
         'choose_chat',
         "Let Karen read a WhatsApp chat or person, or emails from a sender or domain ('watch the CSE-B class "
-            "group', 'watch emails from amrita.edu'). If it returns choose, ask which one; if it returns "
+            "group', 'watch emails from amrita.edu'); by yourself you read only these. If it returns choose, ask which one; if it returns "
             'needs_confirmation, read will_do out and call again with confirmed true only after a yes.',
         {
           'who': _str("the chat, person, email sender or domain, in the user's words"),

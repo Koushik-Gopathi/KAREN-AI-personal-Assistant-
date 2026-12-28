@@ -38,15 +38,16 @@ class PlannerTools {
   static final tools = [
     _tool('offers_waiting',
         "Things Karen noticed she can do for the user (Offers). Use for 'anything for me?'. Say the count, then read "
-        'ONE Offer and wait for the answer.'),
-    _tool('answer_offer', "The user's answer to the Offer just read out.", {
+        'ONE Offer and wait for the answer; pass it to answer_offer, and read the next one that returns.'),
+    _tool('answer_offer', "The user's answer to the Offer just read out. For a reply Offer, a yes ('send') makes you send it yourself.", {
       'id': {'type': 'integer'},
       'decision': {'type': 'string', 'enum': ['yes', 'later', 'never']},
       'only_days_before': {'type': 'integer', 'description': "for 'only N days before'"},
       'draft': _str('for a reply Offer: the reply as the user changed it'),
       'confirmed': {'type': 'boolean', 'description': 'true only after the user agreed to the read-back'},
     }, ['id', 'decision']),
-    _tool('add_deadline', 'Save a Deadline the user told you (exam, assignment, submission, fee...).', {
+    _tool('add_deadline', 'Save a Deadline the user mentions (exam, assignment, submission, fee...). If it returns '
+        'ask_now, ask that straight away.', {
       'title': _str("short, e.g. 'DBMS exam', 'OS lab record'"),
       'kind': {'type': 'string', 'enum': ['exam', 'assignment', 'submission', 'fee', 'other']},
       'subject': _str('course, e.g. DBMS; empty if none'),
@@ -141,7 +142,7 @@ class PlannerTools {
           'saved': '${d.title}, ${Planner.spokenTime(d.due)}',
           if (planner.deadlines.length == before) 'note': 'already had this one; noted the user told you too',
           // The user is talking to Karen right now, so ask about these straight away.
-          if (fresh.isNotEmpty) 'ask_now': _offerForBrain(fresh.first, now),
+          if (fresh.isNotEmpty) ...{'ask_now': _offerForBrain(fresh.first, now), 'then': 'pass the answer to answer_offer'},
         };
       case 'deadline_done':
         result = await _carryOut(planner.markDone(arg('what'), now: now));

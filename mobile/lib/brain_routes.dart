@@ -56,7 +56,10 @@ class RouteFailure implements Exception {
   final Trouble trouble;
   final int status;
   final DateTime until;
-  const RouteFailure(this.trouble, this.status, this.until);
+
+  /// The tool the model called without having been sent it.
+  final String? missingTool;
+  const RouteFailure(this.trouble, this.status, this.until, {this.missingTool});
 
   /// From an HTTP error, or from an error inside a stream ([error] is then its `error` object).
   factory RouteFailure.of(int status, Map<String, String> headers, String body, DateTime now) {
@@ -67,7 +70,10 @@ class RouteFailure implements Exception {
     bool says(String pattern) => RegExp(pattern, caseSensitive: false).hasMatch(body);
 
     // Groq's own model wrote a tool call it couldn't read: asking again often works
-    if (says('tool_use_failed')) return RouteFailure(Trouble.refused, status, now.add(const Duration(seconds: 2)));
+    if (says('tool_use_failed')) {
+      return RouteFailure(Trouble.refused, status, now.add(const Duration(seconds: 2)),
+          missingTool: RegExp(r"call tool '(\w+)' which was not").firstMatch(body)?.group(1));
+    }
     if (says(r'decommissioned|not a valid model|model_not_found|model_permission')) return today(Trouble.gone);
     switch (status) {
       case 402 when says('in_flight'): // too many at once, not an empty account
