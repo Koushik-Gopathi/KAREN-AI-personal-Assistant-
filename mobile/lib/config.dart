@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'brain_routes.dart';
 import 'store.dart';
 
 /// Settings for the phone app. Filled in by scanning the setup QR code that the
@@ -33,8 +34,8 @@ class AnviConfig {
     'openrouter_free': {
       'label': 'OpenRouter (free models)',
       'url': 'https://openrouter.ai/api/v1/chat/completions',
-      'models': ['qwen/qwen3.8-27b:free', 'google/gemma-4-26b-a4b-it:free'],
-      'vision': 'qwen/qwen3.8-27b:free',
+      'models': ['google/gemma-4-26b-a4b-it:free'],
+      'vision': 'google/gemma-4-26b-a4b-it:free',
     },
     'mix': {
       'label': 'Smart mix (free chat, Haiku for work)',
@@ -45,8 +46,8 @@ class AnviConfig {
     'openrouter': {
       'label': 'OpenRouter (paid, best)',
       'url': 'https://openrouter.ai/api/v1/chat/completions',
-      'models': ['anthropic/claude-haiku-4.5', 'google/gemini-3.1-flash-lite'],
-      'vision': 'qwen/qwen3.8-27b:free',
+      'models': ['anthropic/claude-haiku-5.5', 'google/gemini-3.1-flash-lite'],
+      'vision': 'google/gemini-3.1-flash-lite',
     },
   };
 
@@ -59,21 +60,31 @@ class AnviConfig {
 
   Map<String, dynamic> get brain => brains[brainName]!;
 
-  /// (provider, model) to try for this turn, best first. The smart mix keeps free Groq for chat and
-  /// pays for Claude only when the user asked for something to be done; each is the other's fallback.
-  List<(String, String)> turnModels(bool wantsAction) {
-    final name = brainName;
-    if (name != 'mix') {
-      return [for (final m in (brain['models'] as List).cast<String>()) (name, m)];
-    }
-    final free = [for (final m in (brains['groq']!['models'] as List).cast<String>()) ('groq', m)];
-    final paid = [for (final m in (brains['openrouter']!['models'] as List).cast<String>()) ('openrouter', m)];
-    return wantsAction ? [...paid, ...free] : [...free, ...paid];
+  static List<BrainRoute> routesOf(String name) =>
+      [for (final m in (brains[name]!['models'] as List).cast<String>()) BrainRoute(name, m)];
+
+  /// Where to send this turn, best first. The smart mix keeps free Groq for chat and pays for Claude only
+  /// when the user asked for something to be done; each is the other's fallback. A single choice comes first
+  /// and is left only when it can't answer, and then only for a free Brain: nobody is moved to a paid one.
+  List<BrainRoute> turnRoutes(bool wantsAction) {
+    final groq = routesOf('groq');
+    return switch (brainName) {
+      'mix' when wantsAction => [...routesOf('openrouter'), ...groq],
+      'mix' => [...groq, ...routesOf('openrouter')],
+      'groq' => [...groq, if (openrouterKey.isNotEmpty) ...routesOf('openrouter_free')],
+      final name => [...routesOf(name), ...groq],
+    };
+  }
+
+  /// The models of a choice, in the order they are asked, for Settings.
+  static String modelsOf(String name) {
+    String list(String name) => (brains[name]!['models'] as List).join(', then ');
+    return name == 'mix' ? 'For talk: ${list('groq')}. For work: ${list('openrouter')}' : list(name);
   }
 
   String urlFor(String provider) => '${brains[provider]!['url']}';
   String keyFor(String provider) => provider == 'groq' ? groqKey : openrouterKey;
-  List<String> get brainModels => [for (final (_, m) in turnModels(true)) m];
+  List<String> get brainModels => [for (final r in turnRoutes(true)) r.model];
   String get brainUrl => urlFor(brainName == 'mix' ? 'groq' : brainName);
   String get brainKey => keyFor(brainName == 'mix' ? 'groq' : brainName);
   String get visionModel => '${brain['vision']}';

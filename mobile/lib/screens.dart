@@ -124,7 +124,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
           subtitle: Text(
               widget.anvi.cfg.openrouterKey.isEmpty && store.brain != 'groq'
                   ? 'No OpenRouter key on this phone — scan the setup code again after adding it on the laptop.'
-                  : (AnviConfig.brains[widget.anvi.cfg.brainName]!['models'] as List).join(', then '),
+                  : AnviConfig.modelsOf(widget.anvi.cfg.brainName),
               style: _sub),
           trailing: DropdownButton<String>(
             value: store.brain,

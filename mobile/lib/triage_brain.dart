@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'brain_routes.dart';
 import 'config.dart';
 import 'triage.dart';
 
@@ -62,7 +63,7 @@ class HttpTriageBrain implements TriageBrain {
                   {'role': 'system', 'content': system},
                   {'role': 'user', 'content': user},
                 ],
-                'temperature': 0,
+                ...BrainRoute(route.provider, route.model).settings(0),
                 // gpt-oss reasons before answering, and that counts towards the limit
                 if (onGroq) 'max_completion_tokens': maxTokens + 400 else 'max_tokens': maxTokens,
                 if (onGroq && route.model.startsWith('openai/gpt-oss')) 'reasoning_effort': 'low',

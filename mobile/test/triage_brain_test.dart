@@ -32,6 +32,8 @@ void main() {
     final reply = await brain.complete(haiku, system: 's', user: 'u', maxTokens: 100);
 
     expect(sent!['usage'], {'include': true});
+    expect(sent!['reasoning'], {'effort': 'none'}, reason: 'thinking would use up the room for the answer');
+    expect(sent!.containsKey('temperature'), isFalse);
     expect(reply.cost, closeTo(0.0002 * rupeesPerDollar, 1e-12));
   });
 

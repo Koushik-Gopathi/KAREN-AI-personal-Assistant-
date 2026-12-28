@@ -134,7 +134,7 @@ class Tools {
 
   /// [saying] is what Karen has said so far in this turn.
   Future<Map<String, dynamic>> run(String name, Map<String, dynamic> args, String userText, int turn,
-      String lastReply, {String saying = ''}) async {
+      String lastReply, {String saying = '', bool private = false}) async {
     args.removeWhere((_, v) => v == null || v == '');
     String arg(String k) => '${args[k] ?? ''}';
     bool flag(String k) => args[k] == true || arg(k) == 'true';
@@ -189,7 +189,7 @@ class Tools {
         case 'navigate_to':
           return await PhoneActions.navigate(arg('place'));
         case 'look_with_camera':
-          return await PhoneVision.look(cfg, client, arg('question'), arg('source'));
+          return await PhoneVision.look(cfg, client, arg('question'), arg('source'), private: private);
         default:
           if (name == ChatTools.name) return await ChatTools.run(args);
           if (name == ScreenTools.icon) return await ScreenTools.run(args);

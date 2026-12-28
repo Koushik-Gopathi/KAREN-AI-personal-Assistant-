@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import 'dart:io' show SocketException, HandshakeException;
 
+import 'brain_routes.dart';
 import 'chat_tools.dart';
 import 'chats.dart';
 import 'config.dart';
@@ -44,12 +45,6 @@ class StatusUpdate extends BrainEvent {
   StatusUpdate(this.text);
 }
 
-class _Retryable implements Exception {
-  final String message;
-  final Duration wait;
-  _Retryable(this.message, this.wait);
-}
-
 // For requests to *do* something, text written before any tool ran is held back:
 // if it claims success without a tool call, it is dropped and the model is told to act.
 final _actionRequest = RegExp(
@@ -70,9 +65,16 @@ class Brain {
   static const _maxSteps = 12;
   static const _tokenLimit = 7600; // Groq free tier: ~8k tokens/minute per model
   static const _inputBudget = 5400;
-  final _freeAt = <String, DateTime>{};
+  late final _rests = RouteRests(cfg);
 
-  Brain(this.cfg, this.client, this.tools);
+  /// The route that gave the last answer, once it has begun.
+  BrainRoute? answeredBy;
+
+  bool _creditGone = false; // found out, and still to be said if it wasn't yet
+
+  final DateTime Function() now;
+
+  Brain(this.cfg, this.client, this.tools, {this.now = DateTime.now});
 
   ChatStore get _chats => Store.instance.chats;
 
@@ -316,7 +318,7 @@ class Brain {
             convo, step < maxSteps - 1 && !noTools && !onlyGreeting, wantsAction || executed.isNotEmpty, me)) {
           if (me.cancelled) return;
           if (delta.containsKey('_wait')) {
-            yield StatusUpdate('${delta['_why'] ?? 'busy'}, continuing in ${delta['_wait']}s');
+            yield StatusUpdate('${delta['_why']}, continuing in ${delta['_wait']}s');
             continue;
           }
           final piece = delta['content'];
@@ -404,7 +406,7 @@ class Brain {
           final openBefore = _chats.open;
           final result = c['name'] == ScreenTools.question
               ? ScreenTools.unreadable((await screen)?.problem ?? 'off')
-              : await tools.run(c['name']!, args, userText, _turn, lastReply, saying: finalText);
+              : await tools.run(c['name']!, args, userText, _turn, lastReply, saying: finalText, private: me.private);
           if (c['name'] == ChatTools.name && !identical(_chats.open, openBefore)) moved = '${args['action']}';
           if (c['name'] == 'run_protocol' && result['steps'] is List) startProtocol(result);
           final step = (toolStatus(c['name']!, args), _outcome(c['name']!, result));
@@ -427,6 +429,12 @@ class Brain {
       if (finalText.trim().isEmpty) {
         finalText = "Sorry, I couldn't finish that. Could you ask again?";
         yield TextDelta(finalText);
+      }
+      if (_creditGone && !Store.instance.creditFinishedSaid && answeredBy != null) {
+        _creditSaid(true);
+        // not part of the answer that is kept, or later answers would repeat it
+        yield TextDelta('${finalText.trimRight().endsWith('```') ? '\n' : ' '}By the way, your OpenRouter credit is finished, '
+            'so I answered with ${answeredBy!.onGroq ? 'free Groq' : 'a free OpenRouter model'}.');
       }
     } finally {
       _lastTurnUsedPc = usedPc;
@@ -495,74 +503,141 @@ class Brain {
   }
 
   /// Who may see message words: Groq, then paid Haiku with zero retention while today's limit allows it.
-  List<(String, String)> _privateModels(List<Map<String, dynamic>> msgs) => [
-        for (final m in (AnviConfig.brains['groq']!['models'] as List).cast<String>()) ('groq', m),
+  List<BrainRoute> _privateRoutes(List<Map<String, dynamic>> msgs) => [
+        ...AnviConfig.routesOf('groq'),
         if (cfg.openrouterKey.isNotEmpty &&
-            Store.instance.triage.canSpend(privatePaidRoute.cost(_estimate(msgs), _paidReply), DateTime.now()))
-          (privatePaidRoute.provider, privatePaidRoute.model),
+            Store.instance.triage.canSpend(privatePaidRoute.cost(_estimate(msgs), _paidReply), now()))
+          BrainRoute(privatePaidRoute.provider, privatePaidRoute.model),
       ];
   static const _paidReply = 3000; // the most a paid answer may cost, in tokens
+  static const _longestWait = Duration(seconds: 45);
 
-  /// Tries each model; when all are rate limited, waits (up to 45 s) for the first to free up.
+  /// Sends [msgs] to the first route that can answer. One that fails is left alone for a while and the next is
+  /// asked; when all are resting, waits for the first to be ready again, up to [_longestWait] altogether.
   Stream<Map<String, dynamic>> _streamWithFallback(List<Map<String, dynamic>> msgs, bool useTools,
       bool wantsAction, _TurnState turn) async* {
+    final private = turn.private;
+    var routes = <BrainRoute>[];
+    var waited = Duration.zero;
     var networkFailures = 0;
     for (var round = 0; round < 6; round++) {
-      final models = turn.private ? _privateModels(msgs) : cfg.turnModels(wantsAction);
-      for (final (provider, model) in models) {
-        if ((_freeAt[model] ?? DateTime(2000)).isAfter(DateTime.now())) continue;
-        var started = false;
+      routes = private ? _privateRoutes(msgs) : cfg.turnRoutes(wantsAction);
+      final unreachable = <String>{}; // services
+      var online = false; // some service answered, if only with an error
+      void restUnreachable() {
+        online = true;
+        for (final r in routes.where((r) => unreachable.contains(r.service))) {
+          _rests.add(r, RouteFailure(Trouble.unreachable, 0, now().add(const Duration(seconds: 20))), private: private);
+        }
+      }
+
+      for (final route in routes) {
+        if (unreachable.contains(route.service) || _rests.of(route, now(), private: private) != null) continue;
+        var begun = false; // from here on it is never started again on another route
         try {
-          await for (final delta in _stream(msgs, useTools, model, provider, turn.private)) {
-            started = true;
+          await for (final delta in _stream(msgs, useTools, route, private)) {
+            if (!begun && _isAnswer(delta)) {
+              begun = true;
+              answeredBy = route;
+              if (unreachable.isNotEmpty) restUnreachable();
+              if (route.paid) _creditSaid(false);
+            }
             yield delta;
           }
           return;
-        } on _Retryable catch (e) {
-          if (started) rethrow;
-          _freeAt[model] = DateTime.now().add(e.wait);
+        } on RouteFailure catch (e) {
+          online = true;
+          Diag.error('Brain: $route, ${e.trouble.name}${e.status == 0 ? '' : ' (${e.status})'}');
+          _rests.add(route, e, private: private);
+          if (e.trouble == Trouble.credit) _creditGone = true;
+          if (begun) throw AnviError('${route.service} stopped in the middle of the answer. Please ask again.');
         } on Exception catch (e) {
-          // slow or dropped connection: wait a little and try again
-          if (started || !_isNetworkError(e)) rethrow;
-          networkFailures++;
-          if (networkFailures >= 3) {
-            throw AnviError('The internet is slow right now and I couldn\'t reach the AI. Please try again.');
-          }
-          yield {'_wait': 2 * networkFailures, '_why': 'reconnecting'};
-          await Future.delayed(Duration(seconds: 2 * networkFailures));
-          break; // retry from the first available model
+          if (!_isNetworkError(e)) rethrow;
+          if (begun) throw AnviError('The connection dropped in the middle of the answer. Please ask again.');
+          unreachable.add(route.service);
         }
       }
-      final soonest =
-          models.map((pm) => _freeAt[pm.$2] ?? DateTime.now()).reduce((a, b) => a.isBefore(b) ? a : b);
-      final wait = soonest.difference(DateTime.now());
-      if (wait > const Duration(seconds: 45)) break;
-      if (wait > Duration.zero) {
-        yield {'_wait': wait.inSeconds + 1};
+      if (unreachable.isNotEmpty && !online) {
+        // slow or dropped connection: wait a little and try again
+        networkFailures++;
+        if (networkFailures >= 3) {
+          final resting = [for (final r in routes) if (!unreachable.contains(r.service)) r.service];
+          if (resting.isEmpty) {
+            throw AnviError('The internet is slow right now and I couldn\'t reach the AI. Please try again.');
+          }
+          restUnreachable();
+          break;
+        }
+        yield {'_wait': 2 * networkFailures, '_why': 'reconnecting'};
+        await Future.delayed(Duration(seconds: 2 * networkFailures));
+        continue;
+      }
+      if (unreachable.isNotEmpty) restUnreachable();
+      final (route, rest) = _soonest(routes, private);
+      final wait = rest == null ? Duration.zero : rest.until.difference(now());
+      if (waited + wait > _longestWait) break;
+      if (rest != null && wait > Duration.zero) {
+        yield {'_wait': wait.inSeconds + 1, '_why': _sentence(rest.trouble.at(route.service))};
         await Future.delayed(wait + const Duration(milliseconds: 500));
+        waited += wait;
       }
     }
-    if (turn.private && cfg.openrouterKey.isNotEmpty && Store.instance.triage.spentToday > 0 && _privateModels(msgs).length < 3) {
-      throw AnviError("Free Groq is busy, and I've reached today's one rupee limit for private answers. Try again in a minute.");
-    }
-    throw AnviError("I've hit the free Groq limit for now. Give me a minute and ask again.");
+    throw AnviError(_whyNobody(routes, private));
   }
+
+  /// The route that is ready again first, and why it rests (null when it is ready now).
+  (BrainRoute, RouteFailure?) _soonest(Iterable<BrainRoute> routes, bool private) {
+    final at = now();
+    return [for (final r in routes) (r, _rests.of(r, at, private: private))]
+        .reduce((a, b) => (b.$2?.until ?? at).isBefore(a.$2?.until ?? at) ? b : a);
+  }
+
+  /// What the user hears when no route can answer: the reason at each service, and what to do.
+  String _whyNobody(List<BrainRoute> routes, bool private) {
+    final reasons = <String>[];
+    final troubles = <Trouble>{};
+    for (final service in {for (final r in routes) r.service}) {
+      final (_, rest) = _soonest(routes.where((r) => r.service == service), private);
+      final trouble = rest?.trouble ?? Trouble.busy; // ready again just now, after the last round
+      troubles.add(trouble);
+      reasons.add(trouble.at(service));
+    }
+    if (private && cfg.openrouterKey.isNotEmpty && Store.instance.triage.spentToday > 0 && !routes.any((r) => r.paid)) {
+      reasons.add("I've reached today's one rupee limit for private answers");
+    }
+    if (troubles.contains(Trouble.credit)) _creditSaid(true);
+    final wait = _soonest(routes, private).$2?.until.difference(now()) ?? Duration.zero;
+    final minutes = (wait.inSeconds / 60).ceil();
+    final advice = switch (troubles) {
+      _ when minutes <= 1 => 'Try again in a minute.',
+      _ when minutes < 60 => 'Try again in about $minutes minutes.',
+      _ when troubles.contains(Trouble.dayLimit) => 'Try again tomorrow.',
+      _ when troubles.contains(Trouble.key) => 'Scan the setup code again.',
+      _ when troubles.contains(Trouble.credit) => 'Add credit at OpenRouter, or choose another Brain in Settings.',
+      _ => 'Choose another Brain in Settings.',
+    };
+    return '${_sentence(reasons.join(', and '))}. $advice';
+  }
+
+  static String _sentence(String s) => s[0].toUpperCase() + s.substring(1);
+
+  void _creditSaid(bool said) {
+    _creditGone = false;
+    if (Store.instance.creditFinishedSaid == said) return;
+    Store.instance.creditFinishedSaid = said;
+    unawaited(Store.instance.save());
+  }
+
+  static bool _isAnswer(Map<String, dynamic> delta) =>
+      switch (delta['content']) { final String s => s.isNotEmpty, _ => false } ||
+      (delta['tool_calls'] as List? ?? const []).isNotEmpty;
 
   static bool _isNetworkError(Object e) =>
       e is TimeoutException || e is SocketException || e is HandshakeException || e is http.ClientException;
 
-  static Duration _retryAfter(http.StreamedResponse response, String body) {
-    final header = double.tryParse(response.headers['retry-after'] ?? '');
-    if (header != null) return Duration(milliseconds: (header * 1000).round());
-    final m = RegExp(r'try again in (?:(\d+)m)?([\d.]+)s').firstMatch(body);
-    if (m == null) return const Duration(seconds: 20);
-    final seconds = int.parse(m.group(1) ?? '0') * 60 + double.parse(m.group(2)!);
-    return Duration(milliseconds: (seconds * 1000).round());
-  }
-
-  Stream<Map<String, dynamic>> _stream(List<Map<String, dynamic>> msgs, bool useTools, String model,
-      String provider, bool isPrivate) async* {
-    final onGroq = provider == 'groq';
+  Stream<Map<String, dynamic>> _stream(List<Map<String, dynamic>> msgs, bool useTools, BrainRoute route,
+      bool isPrivate) async* {
+    final BrainRoute(:provider, :model, :onGroq) = route;
     final budget = onGroq ? (_tokenLimit - _estimate(msgs)).clamp(600, _paidReply) : _paidReply;
     final private = isPrivate && !onGroq;
     final request = http.Request('POST', Uri.parse(cfg.urlFor(provider)))
@@ -574,7 +649,7 @@ class Brain {
       ..body = jsonEncode({
         'model': model,
         'messages': msgs,
-        'temperature': 0.5,
+        ...route.settings(0.5),
         if (onGroq) 'max_completion_tokens': budget else 'max_tokens': budget,
         'stream': true,
         if (onGroq && model.startsWith('openai/gpt-oss')) 'reasoning_effort': 'low',
@@ -589,16 +664,7 @@ class Brain {
     final response = await client.send(request).timeout(const Duration(seconds: 45));
     if (response.statusCode != 200) {
       final body = await response.stream.bytesToString();
-      if (response.statusCode == 429) throw _Retryable('429', _retryAfter(response, body));
-      if (response.statusCode == 413 || response.statusCode == 503 || body.contains('tool_use_failed')) {
-        throw _Retryable('${response.statusCode}', const Duration(seconds: 2));
-      }
-      if (response.statusCode == 401 || response.statusCode == 402 || response.statusCode == 403) {
-        throw AnviError(!onGroq
-            ? 'OpenRouter refused the request (${response.statusCode}); out of credit, or a bad key'
-            : 'Groq refused the request (${response.statusCode})');
-      }
-      throw AnviError('${onGroq ? 'Groq' : 'OpenRouter'} error ${response.statusCode}');
+      throw RouteFailure.of(response.statusCode, response.headers, body, now());
     }
     final lines = response.stream.transform(utf8.decoder).transform(const LineSplitter());
     var written = 0;
@@ -610,7 +676,7 @@ class Brain {
         if (data == '[DONE]') break;
         written += data.length;
         final chunk = jsonDecode(data);
-        if (chunk['error'] != null) throw AnviError('${onGroq ? 'Groq' : 'OpenRouter'}: ${chunk['error']}');
+        if (chunk['error'] != null) throw RouteFailure.inStream(chunk['error'], now());
         final usage = chunk['usage'];
         if (usage is Map && usage['cost'] is num) cost = (usage['cost'] as num) * rupeesPerDollar;
         final choices = chunk['choices'] as List? ?? [];
@@ -621,7 +687,7 @@ class Brain {
       if (private) {
         final spent = cost ?? privatePaidRoute.cost(_estimate(msgs), written ~/ 3);
         Store.instance.triage
-          ..startDay(DateTime.now())
+          ..startDay(now())
           ..spentToday += spent;
         unawaited(Store.instance.save());
       }

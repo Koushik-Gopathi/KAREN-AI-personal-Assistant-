@@ -25,6 +25,9 @@ class Store {
   bool sounds = true;
   String brain = 'groq'; // groq | openrouter_free | openrouter
 
+  /// Karen has said that the OpenRouter credit is finished; false again once a paid answer works.
+  bool creditFinishedSaid = false;
+
   static const voices = {
     'aura-asteria-en': 'Asteria (US, female)',
     'aura-luna-en': 'Luna (US, female)',
@@ -74,6 +77,7 @@ class Store {
       bargeIn = s['barge_in'] ?? bargeIn;
       sounds = s['sounds'] ?? sounds;
       brain = brains.containsKey(s['brain']) ? s['brain'] : brain;
+      creditFinishedSaid = s['credit_finished_said'] == true;
       memories.addAll((data['memories'] as List? ?? []).map((m) => Map<String, dynamic>.from(m)));
       _oldHistory = data['history'] as List? ?? [];
       (data['protocols'] as Map? ?? {}).forEach((k, v) => protocols['$k'] = Map<String, dynamic>.from(v as Map));
@@ -106,6 +110,7 @@ class Store {
         'barge_in': bargeIn,
         'sounds': sounds,
         'brain': brain,
+        'credit_finished_said': creditFinishedSaid,
       },
       'memories': memories,
       if (_oldHistory.isNotEmpty) 'history': _oldHistory,

@@ -306,11 +306,11 @@ void main() {
       });
 
       test('a failure is said aloud, because there is no screen to show it on', () async {
-        ai.script.add(const Say.error(401));
+        ai.script.addAll(const [Say.error(401), Say.error(401)]); // at Groq, then at OpenRouter
         icon.tell(start);
         await pumpEventQueue();
         await speak();
-        expect(phone.log.single, contains('refused'));
+        expect(phone.log.join(' '), contains('Groq rejected the key'));
         expect(icon.mode, 'waiting');
       });
 
