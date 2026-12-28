@@ -150,6 +150,12 @@ class Store {
   static const notSaved = "I couldn't save on your phone just now, so what's new may be lost when I'm closed. "
       'The storage may be full: please free some space.';
 
+  /// Deletes the damaged files that were set aside: they may hold words from messages.
+  Future<void> forgetDamaged() async {
+    await _writing;
+    await _file?.forgetDamaged();
+  }
+
   /// Completes when everything saved so far is on the phone, or has failed.
   Future<void> get settled => _writing;
 

@@ -8,6 +8,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'safe_file.dart';
+
 /// One question and Karen's answer.
 class Turn {
   final DateTime at;
@@ -99,12 +101,17 @@ class Chat {
         'turns': [for (final t in turns) t.toJson()],
       };
 
-  static Chat fromJson(Map json) {
+  /// Turns that can't be read are left out and counted by [onBad].
+  static Chat fromJson(Map json, {void Function()? onBad}) {
     final chat = Chat(json['id'] as String)
       ..private = json['private'] == true
       ..summary = '${json['summary'] ?? ''}';
-    chat.turns.addAll([for (final t in json['turns'] as List) Turn.fromJson(t as Map)]);
-    chat.summed = ((json['summed'] as num?)?.toInt() ?? 0).clamp(0, chat.turns.length);
+    final turns = json['turns'] as List;
+    final summed = json['summed'] is num ? (json['summed'] as num).toInt().clamp(0, turns.length) : 0;
+    chat.turns.addAll(readEach(turns.sublist(0, summed), Turn.fromJson, onBad));
+    chat.summed = chat.turns.length;
+    chat.turns.addAll(readEach(turns.sublist(summed), Turn.fromJson, onBad));
+    if (chat.turns.isEmpty) throw const FormatException('nothing in it');
     return chat;
   }
 }
@@ -223,6 +230,10 @@ class ChatStore {
     }
     for (final chat in days.values) {
       if (_infos.containsKey(chat.id)) continue; // moved before, and maybe carried on since
+      if (await _readFile(chat.id) case final before?) {
+        _infos[chat.id] = ChatInfo.of(before);
+        continue;
+      }
       await _write(chat.id, jsonEncode(chat));
       final back = await _readFile(chat.id);
       if (back?.turns.length != chat.turns.length) throw const FileSystemException('not saved');
@@ -278,6 +289,15 @@ class ChatStore {
     for (final id in {..._infos.keys, _open.id}) {
       await delete(id);
     }
+    final dir = _dir;
+    if (dir == null) return;
+    await _next(() async {
+      await for (final f in dir.list()) {
+        // damaged ones, which aren't in the list
+        final id = f.uri.pathSegments.last.split('.').first;
+        if (f is File && id != 'index' && !_infos.containsKey(id)) await f.delete();
+      }
+    });
   }
 
   /// Forgets the message words held for the open Chat ("forget my messages").
@@ -360,13 +380,15 @@ class ChatStore {
   Future<Chat?> _readFile(String id) async {
     final dir = _dir;
     if (dir == null) return null;
-    await _writing; // not while it is being replaced
-    try {
-      return Chat.fromJson(jsonDecode(await File('${dir.path}/$id.json').readAsString()) as Map);
-    } catch (_) {
-      return null;
-    }
+    return _next(() => SafeFile('${dir.path}/$id.json').read((json) {
+          var bad = false;
+          final chat = Chat.fromJson(json as Map, onBad: () => bad = true);
+          if (bad) _partly.add(id);
+          return chat;
+        }));
   }
+
+  final _partly = <String>{}; // Chats with turns that couldn't be read: their file is kept before it is replaced
 
   Future<void> _saveIndex() => _write(
       'index',
@@ -380,23 +402,28 @@ class ChatStore {
   /// Completes when everything saved so far is on the phone.
   Future<void> get settled => _writing;
 
-  /// Writes a file whole, or deletes it when [words] is null. One at a time, in order.
+  /// Runs [job] when the files are free: one at a time, in order.
+  Future<T> _next<T>(Future<T> Function() job) {
+    final done = _writing.then((_) => job());
+    _writing = done.then((_) {}, onError: (_) {}); // one failed save must not stop the next
+    return done;
+  }
+
+  /// Writes a file whole, or deletes it when [words] is null.
   Future<void> _write(String name, String? words) {
     final dir = _dir;
     if (dir == null) return Future.value();
-    final done = _writing.then((_) async {
-      final file = File('${dir.path}/$name.json');
-      if (words == null) {
-        if (await file.exists()) await file.delete();
-        return;
-      }
+    final path = '${dir.path}/$name.json';
+    return _next(() async {
+      if (words == null) return SafeFile(path).delete();
       if (_deleted.contains(name)) return;
-      final tmp = File('${file.path}.tmp');
-      await tmp.writeAsString(words, flush: true);
-      await tmp.rename(file.path);
+      // the index can be made again from the Chats, so it needs no copy
+      if (name == 'index') return SafeFile.replace(File(path), words);
+      final file = SafeFile(path);
+      if (_partly.contains(name)) file.keepOriginal();
+      await file.write(words);
+      _partly.remove(name);
     });
-    _writing = done.catchError((_) {}); // one failed save must not stop the next
-    return done;
   }
 }
 

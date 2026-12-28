@@ -191,11 +191,59 @@ void main() {
     final bad = await talk(store, 'one', 'x');
     await store.startNew();
     await talk(store, 'two', 'y');
-    File('${dir.path}/chats/${bad.id}.json').writeAsStringSync('{broken');
+    for (final end in ['', '.bak']) {
+      File('${dir.path}/chats/${bad.id}.json$end').writeAsStringSync('{broken$end');
+    }
     final again = await start();
     expect(await again.openChat(bad.id), isFalse);
     expect(again.open.turns.single.you, 'two');
     expect(await again.search('two'), hasLength(1));
+    expect(onDisk(), allOf(contains('{broken\n'), contains('{broken.bak')), reason: 'set aside, not lost');
+  });
+
+  test('a damaged Chat is set aside and opened from its copy', () async {
+    final chat = await talk(await start(), 'one', 'x');
+    File('${dir.path}/chats/${chat.id}.json').writeAsStringSync('{broken');
+    final again = await start();
+    expect(again.open.turns.single.you, 'one');
+    await talk(again, 'two', 'y');
+    expect((await start()).open.turns.map((t) => t.you), ['one', 'two']);
+    expect(onDisk(), contains('{broken'));
+  });
+
+  test('one bad turn does not drop the others', () async {
+    final store = await start();
+    await talk(store, 'one', 'x');
+    await talk(store, 'two', 'y');
+    final chat = await talk(store, 'three', 'z')
+      ..summary = 'asked one and two'
+      ..summed = 2;
+    await store.save(chat);
+    final file = File('${dir.path}/chats/${chat.id}.json');
+    final json = jsonDecode(file.readAsStringSync()) as Map;
+    (json['turns'] as List)[0] = {'at': 'then', 'you': 'one'};
+    final words = jsonEncode(json);
+    file.writeAsStringSync(words);
+    final again = await start();
+    expect(again.open.turns.map((t) => t.you), ['two', 'three']);
+    expect(again.open.summed, 1, reason: 'three is not in the summary');
+    await talk(again, 'four', 'w');
+    expect(onDisk(), contains(words));
+  });
+
+  test('deleting takes the copy and what was set aside too', () async {
+    var store = await start();
+    final one = await talk(store, 'secret one', 'x');
+    await store.startNew();
+    await talk(store, 'secret two', 'y');
+    File('${dir.path}/chats/${one.id}.json').writeAsStringSync('{"broken": "secret one"');
+    store = await start();
+    expect(await store.openChat(one.id), isTrue);
+    await store.delete(one.id);
+    expect(onDisk(), allOf(isNot(contains('secret one')), contains('secret two')));
+    File('${dir.path}/chats/77.json').writeAsStringSync('"secret three'); // not in the list
+    await store.clear();
+    expect(onDisk(), isNot(contains('secret')));
   });
 
   test('saves that overlap all reach the disk', () async {

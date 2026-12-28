@@ -3,11 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anvi/chats.dart';
+import 'package:anvi/message_tools.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/store.dart';
 import 'package:anvi/triage.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'message_tools_test.dart' show FakeMessageSource;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -245,5 +248,18 @@ void main() {
     expect(fresh.id, 'd9');
     await store.save();
     expect(onDisk(), contains(words));
+  });
+
+  test('"forget my messages" leaves none of their words, in the copy or in what was set aside', () async {
+    MessageTools.source = FakeMessageSource();
+    await store.load();
+    store.planner.addReplyOffer(
+        who: 'Meera', message: 'secret plan', draft: 'Yes', replyKey: 'k', postedAt: DateTime.now());
+    await store.save();
+    state().writeAsStringSync('{"message": "secret pl');
+    await restart();
+    expect(store.planner.offers.single.message, 'secret plan');
+    await MessageTools.run('forget_messages', {'confirmed': true});
+    expect(onDisk().join(), isNot(contains('secret')));
   });
 }

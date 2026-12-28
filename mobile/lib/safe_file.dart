@@ -40,7 +40,7 @@ class SafeFile {
     Diag.error('saved data: the copy of ${_name(_file)} was used');
     try {
       await _setAside();
-      await _replace(_file, words);
+      await replace(_file, words);
     } catch (_) {
       // no room to repair it now: the next save does
     }
@@ -67,9 +67,9 @@ class SafeFile {
   /// Throws when it couldn't be saved; what was saved before is then still there.
   Future<void> write(String words) async {
     await _setAside();
-    await _replace(_file, words);
+    await replace(_file, words);
     try {
-      await _replace(_copy, words);
+      await replace(_copy, words);
     } catch (e) {
       Diag.error('saved data: no copy of ${_name(_file)}: $e'); // the file itself is saved
     }
@@ -92,7 +92,23 @@ class SafeFile {
     return File('${_file.path}.damaged-$at');
   }
 
-  static Future<void> _replace(File file, String words) async {
+  /// Deletes what was set aside: it may hold words the user wants gone.
+  Future<void> forgetDamaged() async {
+    await for (final file in _file.parent.list()) {
+      if (file is File && _name(file).startsWith('${_name(_file)}.damaged-')) await file.delete();
+    }
+  }
+
+  /// Deletes it for good, with its copy and what was set aside.
+  Future<void> delete() async {
+    for (final file in [_copy, File('${_file.path}.tmp'), File('${_copy.path}.tmp'), _file]) {
+      if (await file.exists()) await file.delete();
+    }
+    await forgetDamaged();
+  }
+
+  /// Writes [file] whole or not at all, without a copy.
+  static Future<void> replace(File file, String words) async {
     final tmp = File('${file.path}.tmp');
     await tmp.writeAsString(words, flush: true);
     await tmp.rename(file.path);

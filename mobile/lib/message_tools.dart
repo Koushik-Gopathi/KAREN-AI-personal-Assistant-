@@ -115,6 +115,7 @@ class MessageTools {
         Store.instance.chats.forgetLive();
         Store.instance.planner.forgetReplies(); // each reply Offer holds a message too
         await PlannerTools.saveAndShowCount();
+        await Store.instance.forgetDamaged();
         return {'done': "Done. I've deleted every message I kept."};
       default:
         return {'error': 'unknown tool $name'};
