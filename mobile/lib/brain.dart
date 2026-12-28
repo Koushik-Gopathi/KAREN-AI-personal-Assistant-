@@ -492,6 +492,10 @@ class Brain {
         yield TextDelta('${finalText.trimRight().endsWith('```') ? '\n' : ' '}By the way, your OpenRouter credit is finished, '
             'so I answered with ${answeredBy!.onGroq ? 'free Groq' : 'a free OpenRouter model'}.');
       }
+      await Store.instance.settled;
+      if (Store.instance.takeNotSaved() case final problem?) {
+        yield TextDelta('${finalText.trimRight().endsWith('```') ? '\n' : ' '}$problem'); // not kept, as above
+      }
     } finally {
       _lastTurnUsedPc = usedPc;
       final answer = finalText.trim();

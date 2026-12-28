@@ -246,4 +246,52 @@ void main() {
       expect(ai.sent.last.raw, isNot(contains('coming to the lab')));
     });
   });
+
+  group('when something can\'t be saved, she says so:', () {
+    const path = MethodChannel('plugins.flutter.io/path_provider');
+    late Brain karen;
+    setUp(() async {
+      messenger.setMockMethodCallHandler(path, (_) async => dir.path);
+      store.chats = ChatStore();
+      store.memories.clear();
+      await store.load();
+      karen = ai.brain();
+    });
+    tearDown(() async {
+      await store.settled;
+      store.memories.clear();
+      messenger.setMockMethodCallHandler(path, null);
+    });
+
+    /// A folder where the new file should go: nothing can be written there.
+    Directory block(String file) => Directory('${dir.path}/$file.tmp')..createSync();
+
+    test('each time a memory is not kept, until there is room again', () async {
+      final full = block('karen_state.json');
+      for (final fact in ['likes tea', 'likes milk']) {
+        ai.script.addAll([Say.tool('remember', {'fact': fact}), const Say("I'll remember.")]);
+        expect(await say(karen, 'remember it $fact'), allOf(startsWith("I'll remember."), contains("couldn't save")));
+      }
+      ai.script.add(const Say('Hello.'));
+      expect(await say(karen, 'hello there'), 'Hello.');
+
+      full.deleteSync();
+      ai.script.addAll([Say.tool('remember', {'fact': 'likes coffee'}), const Say("I'll remember.")]);
+      expect(await say(karen, 'remember I like coffee'), "I'll remember.");
+      store.memories.clear();
+      await store.load();
+      expect(store.memories.map((m) => m['fact']), ['likes tea', 'likes milk', 'likes coffee']);
+    });
+
+    test('a Chat that is not kept, once', () async {
+      block('chats/index.json');
+      ai.script.addAll(const [Say('One.'), Say('Two.'), Say('Three.')]);
+      expect(await say(karen, 'what is one'), 'One.');
+      await store.chats.settled;
+      expect(await say(karen, 'what is two'), allOf(startsWith('Two.'), contains("couldn't save")));
+      await store.chats.settled;
+      expect(await say(karen, 'what is three'), 'Three.');
+      expect(store.chats.open.turns.map((t) => t.karen), ['One.', 'Two.', 'Three.']);
+    });
+  });
 }

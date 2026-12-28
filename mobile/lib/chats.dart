@@ -237,8 +237,20 @@ class ChatStore {
     if (chat.turns.isEmpty || _deleted.contains(chat.id)) return;
     _infos[chat.id] = ChatInfo.of(chat);
     final words = jsonEncode(chat);
-    await Future.wait([_write(chat.id, words), _saveIndex()]);
+    try {
+      await Future.wait([_write(chat.id, words), _saveIndex()]);
+      _failing = tellNotSaved = false;
+    } catch (_) {
+      if (!_failing) tellNotSaved = true;
+      _failing = true;
+      rethrow;
+    }
   }
+
+  bool _failing = false;
+
+  /// Chats have stopped being saved, and the user hasn't been told yet.
+  bool tellNotSaved = false;
 
   Future<void> startNew() async {
     if (_open.turns.isEmpty) return;

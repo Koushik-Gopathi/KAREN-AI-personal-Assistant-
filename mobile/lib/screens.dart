@@ -73,8 +73,10 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   }
 
   Future<void> _save() async {
-    await store.save();
-    if (mounted) setState(() {});
+    final saved = await store.save();
+    if (!mounted) return;
+    setState(() {});
+    if (!saved) _toast(Store.notSaved);
   }
 
   void _toast(String text) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -253,7 +255,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
               icon: const Icon(Icons.close, size: 18, color: muted),
               onPressed: () {
                 store.deleteProtocol('${p['name']}');
-                setState(() {});
+                _save();
               },
             ),
           ),

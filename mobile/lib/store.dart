@@ -125,15 +125,30 @@ class Store {
       _waiting = null;
       try {
         await _file!.write(_state());
+        _tellNotSaved = false; // the whole state is written each time, so nothing is missing now
         return true;
       } catch (e) {
         Diag.error('saving: $e');
+        _tellNotSaved = true;
         return false;
       }
     });
     _writing = done;
     return done;
   }
+
+  bool _tellNotSaved = false;
+
+  /// What Karen says when something couldn't be saved since this was last asked; null when all is well. For Chats,
+  /// which are saved after every answer, only when it begins.
+  String? takeNotSaved() {
+    final tell = _tellNotSaved || chats.tellNotSaved;
+    _tellNotSaved = chats.tellNotSaved = false;
+    return tell ? notSaved : null;
+  }
+
+  static const notSaved = "I couldn't save on your phone just now, so what's new may be lost when I'm closed. "
+      'The storage may be full: please free some space.';
 
   /// Completes when everything saved so far is on the phone, or has failed.
   Future<void> get settled => _writing;
