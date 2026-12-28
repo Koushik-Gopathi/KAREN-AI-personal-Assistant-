@@ -29,6 +29,10 @@ class Store {
   /// Karen has said that the OpenRouter credit is finished; false again once a paid answer works.
   bool creditFinishedSaid = false;
 
+  /// The question Karen was working on when the user left her app; null once she is done with it. Still here when
+  /// she starts, it was stopped in the middle.
+  String? unfinished;
+
   static const voices = {
     'aura-asteria-en': 'Asteria (US, female)',
     'aura-luna-en': 'Luna (US, female)',
@@ -90,6 +94,7 @@ class Store {
       if (m['fact'] is! String) throw const FormatException('no fact');
       return Map<String, dynamic>.from(m);
     }, () => bad++));
+    unfinished = data['unfinished'] is String ? data['unfinished'] : null;
     if (data['history'] is List) _oldHistory = data['history'];
     section('protocols').forEach((key, p) {
       if (p is Map && p['name'] is String && p['steps'] is List) {
@@ -175,6 +180,7 @@ class Store {
         'credit_finished_said': creditFinishedSaid,
       },
       'memories': memories,
+      if (unfinished != null) 'unfinished': unfinished,
       if (_oldHistory.isNotEmpty) 'history': _oldHistory,
       'protocols': protocols,
       'planner': planner.toJson(),

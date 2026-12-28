@@ -99,6 +99,20 @@ void main() {
     expect(store.backgroundListening, isTrue);
   });
 
+  test('the question she was stopped in the middle of is remembered, until she is done with it', () async {
+    await store.load();
+    store.unfinished = 'compare the three colleges';
+    await store.save();
+    store.unfinished = null;
+    await restart();
+    expect(store.unfinished, 'compare the three colleges');
+    store.unfinished = null;
+    await store.save();
+    store.unfinished = 'something else';
+    await restart();
+    expect(store.unfinished, isNull);
+  });
+
   test('many saves at once all succeed, and the newest state is kept', () async {
     await store.load();
     final saves = <Future<bool>>[];

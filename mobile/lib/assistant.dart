@@ -152,7 +152,27 @@ class Assistant extends ChangeNotifier {
   void _setMode(OrbMode m) {
     mode = m;
     _syncIcon();
+    if (_answering) {
+      StayOn.hold(_work);
+    } else {
+      _workOver();
+    }
     notifyListeners();
+  }
+
+  static const _work = 'turn';
+
+  /// Nothing is being thought about or said any more: what was saved gets onto the phone, then Karen may be stopped.
+  Future<void> _workOver() async {
+    _asked = null;
+    if (Store.instance.unfinished != null) {
+      Store.instance.unfinished = null;
+      unawaited(Store.instance.save());
+    }
+    if (!StayOn.held) return;
+    await Store.instance.chats.settled;
+    await Store.instance.settled;
+    if (!_closed && !_answering) await StayOn.release(_work);
   }
 
   @override
@@ -234,6 +254,30 @@ class Assistant extends ChangeNotifier {
       _setMode(OrbMode.sleep);
       await startPassive();
     }
+  }
+
+  String? _asked; // the question being worked on, until its answer is over
+
+  /// Remembers what she is working on while the user is away, in case Android stops her before it is done.
+  void _markUnfinished() {
+    final question = _asked?.split('\n').first.trim();
+    if (question == null || !_offScreen) return;
+    Store.instance.unfinished = question.length > 100 ? '${question.substring(0, 100).trimRight()}…' : question;
+    unawaited(Store.instance.save());
+  }
+
+  /// When she starts: a question she was stopped in the middle of is named, once.
+  Future<void> sayWhatWasStopped() async {
+    final question = Store.instance.unfinished;
+    if (question == null || _answering) return;
+    Diag.error('stopped before the last answer was finished');
+    final gen = ++_gen;
+    await mic.stop();
+    _setMode(OrbMode.speaking); // which also forgets it was unfinished, when she is done
+    reply = 'I was stopped before I finished “$question”. Ask me again if you still need it.';
+    notifyListeners();
+    await _sayAloud(reply);
+    if (gen == _gen) await _afterTurn();
   }
 
   /// Orb tap: interrupt, wake up, or go to sleep.
@@ -450,6 +494,8 @@ class Assistant extends ChangeNotifier {
     _filled = false;
     _pump = Future.value();
     _setMode(OrbMode.thinking);
+    _asked = text;
+    _markUnfinished();
     await mic.stop();
 
     var full = '', spokenLen = 0, buffer = '', codeStarted = false;
@@ -564,7 +610,7 @@ class Assistant extends ChangeNotifier {
       if (_quiet) {
         _quiet = false;
         _readyAnswer = '$e';
-      } else if (_iconTurn) {
+      } else if (_iconTurn || _offScreen) {
         await _sayAloud('$e'); // there is no screen to show it on
         if (gen != _gen) return;
       }
@@ -751,6 +797,7 @@ class Assistant extends ChangeNotifier {
 
   Future<void> pause() async {
     _offScreen = true;
+    _markUnfinished();
     if (Store.instance.screenIcon) {
       unawaited(icon.show());
       if (mode == OrbMode.thinking && !_leaving) _quiet = true; // minimized: the answer waits above the icon
@@ -845,6 +892,7 @@ class Assistant extends ChangeNotifier {
     _iconSilence?.cancel();
     mic.stop();
     player.stop();
+    StayOn.release(_work);
     _codeShown.close();
     super.dispose();
   }

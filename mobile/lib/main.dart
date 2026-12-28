@@ -333,6 +333,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _micAllowed = await ensurePermission(context, Permission.microphone, micWhy);
     if (!mounted) return;
     setState(() {});
+    await anvi.sayWhatWasStopped();
     if (_micAllowed) await anvi.startPassive();
   }
 

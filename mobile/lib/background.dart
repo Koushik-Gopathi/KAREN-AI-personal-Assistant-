@@ -1,8 +1,45 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
+import 'diag.dart';
 import 'planner.dart' show count;
 import 'store.dart';
+
+/// Keeps Karen running until something the user asked for is done, even when they leave her app or swipe it away.
+///
+/// Hold it while she is on screen; it costs nothing until she leaves. Then a foreground service of its own runs
+/// (StayOnService.kt), without the microphone, unless [BackgroundListening] has its service running anyway. After
+/// the last [release] the service stops, and if her window is gone, her engine closes too.
+class StayOn {
+  static const channel = MethodChannel('karen/stay_on');
+  static final _holds = <String>{};
+
+  static bool get held => _holds.isNotEmpty;
+
+  /// Her notification meanwhile.
+  static String get title => '${Store.instance.wakeWord} is still working';
+
+  /// [what] names the work, such as `turn`: each is held once, and released by the same name.
+  static Future<void> hold(String what) async {
+    if (!_holds.add(what) || _holds.length > 1) return;
+    channel.setMethodCallHandler((call) async => Diag.error('${call.arguments}')); // only problems come back
+    await _tell('hold', {'title': title, 'text': BackgroundListening.untilDone});
+  }
+
+  static Future<void> release(String what) async {
+    if (!_holds.remove(what) || held) return;
+    if (BackgroundListening.stopLater) await BackgroundListening.refresh();
+    if (!held) await _tell('release');
+  }
+
+  static Future<void> _tell(String method, [Object? arguments]) async {
+    try {
+      await channel.invokeMethod(method, arguments);
+    } catch (e) {
+      if (e is! MissingPluginException) Diag.error('staying on: $e');
+    }
+  }
+}
 
 /// Keeps Karen alive while the app is in Recents or the screen is off, using an Android foreground service with
 /// a notification: for background listening, where the microphone stays on, for her icon over other apps,
@@ -10,6 +47,7 @@ import 'store.dart';
 /// Android lets a microphone service start only while Karen is on screen, or as the Phone's assistant.
 class BackgroundListening {
   static bool _initialized = false;
+  static const untilDone = 'Until she has answered you.';
 
   /// Set by the Assistant from a long-press until it is done with it.
   static bool forPress = false;
@@ -51,15 +89,20 @@ class BackgroundListening {
   /// Runs or stops the service to match what is turned on; false when Android didn't allow it.
   static Future<bool> refresh() async {
     final store = Store.instance;
-    if (!store.backgroundListening && !store.screenIcon && !forPress) {
-      await stop();
+    stopLater = false;
+    if (!_wanted) {
+      if (StayOn.held && await _running) {
+        stopLater = true;
+        await _update();
+      } else {
+        await stop();
+      }
       return true;
     }
     try {
       if (await FlutterForegroundTask.isRunningService) {
         await _keepAlive(true);
-        await FlutterForegroundTask.updateService(
-            notificationTitle: _title(store.wakeWord), notificationText: _text(store.wakeWord, store.planner.waiting().length));
+        await _update();
         return true;
       }
       return await start(store.wakeWord);
@@ -68,9 +111,31 @@ class BackgroundListening {
     }
   }
 
-  static String _title(String name) => Store.instance.backgroundListening || !Store.instance.screenIcon
-      ? '$name is listening'
-      : '$name is on your screen';
+  static bool get _wanted => Store.instance.backgroundListening || Store.instance.screenIcon || forPress;
+
+  /// Turned off while Karen still works on something: her service goes on until then, because off screen Android
+  /// wouldn't let another one start.
+  static bool stopLater = false;
+
+  static Future<bool> get _running async {
+    try {
+      return await FlutterForegroundTask.isRunningService;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> _update() {
+    final store = Store.instance;
+    return FlutterForegroundTask.updateService(
+        notificationTitle: _title(store.wakeWord), notificationText: _text(store.wakeWord, store.planner.waiting().length));
+  }
+
+  static String _title(String name) => !_wanted
+      ? StayOn.title
+      : Store.instance.backgroundListening || !Store.instance.screenIcon
+          ? '$name is listening'
+          : '$name is on your screen';
 
   /// Must be called while the app is on screen (Android only allows starting a
   /// microphone service from the foreground).
@@ -107,7 +172,7 @@ class BackgroundListening {
         ? 'Say "$name" any time. Turn this off in settings.'
         : store.screenIcon
             ? 'Tap the icon and ask. The mic is off until you do.'
-            : 'Until she has answered you.';
+            : untilDone;
     return '$what${waiting > 0 ? ' · ${count(waiting, 'thing')} waiting' : ''}';
   }
 
