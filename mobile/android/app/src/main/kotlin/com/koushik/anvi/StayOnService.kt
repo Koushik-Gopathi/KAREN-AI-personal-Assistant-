@@ -45,7 +45,7 @@ class StayOnService : Service() {
                 override fun start() {
                     val context = app ?: return
                     try {
-                        context.startService(Intent(context, StayOnService::class.java))
+                        context.startService(Intent(context, StayOnService::class.java)) ?: refused("no such service")
                     } catch (e: RuntimeException) {
                         refused(e)
                     }

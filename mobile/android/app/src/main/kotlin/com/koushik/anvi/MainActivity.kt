@@ -64,7 +64,7 @@ class MainActivity : FlutterActivity() {
         /** Karen finished what she stayed on for after her window was closed. Not in the middle of her own call. */
         fun closeEngine() {
             Handler(Looper.getMainLooper()).post {
-                if (windows > 0 || stayOn.held || stayOn.keepsEngine) return@post
+                if (openWindow != null || stayOn.held || stayOn.keepsEngine) return@post
                 val engine = FlutterEngineCache.getInstance().get(ENGINE_ID) ?: return@post
                 FlutterEngineCache.getInstance().remove(ENGINE_ID)
                 voice?.shutdown()
@@ -73,7 +73,8 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        private var windows = 0
+        /** Her window, until it is closed. A new one can open before Android has destroyed the old one. */
+        private var openWindow: MainActivity? = null
     }
 
     private var channel: MethodChannel? = null
@@ -85,10 +86,10 @@ class MainActivity : FlutterActivity() {
         return engine(context)
     }
 
-    override fun shouldDestroyEngineWithHost(): Boolean = !stayOn.keepsEngine
+    override fun shouldDestroyEngineWithHost(): Boolean = openWindow === this && !stayOn.keepsEngine
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        windows++
+        openWindow = this
         stayOn.windowOpened()
         super.onCreate(savedInstanceState)
     }
@@ -101,15 +102,28 @@ class MainActivity : FlutterActivity() {
     override fun onPause() {
         stayOn.windowInFront(false) // still visible: the last moment a service may be started
         super.onPause()
+        // Swiped away from Recents, this can be the last call for minutes: Android stops and destroys the window when
+        // it finds the time. Karen goes on without it, so she must know now that she is off screen (or she would
+        // open the mic after her answer), and a new window must find her engine free.
+        if (isFinishing && stayOn.keepsEngine) {
+            detachFromFlutterEngine()
+            closed()
+        }
     }
 
     override fun onDestroy() {
-        if (!stayOn.keepsEngine) {
+        if (openWindow === this && !stayOn.keepsEngine) {
             FlutterEngineCache.getInstance().remove(ENGINE_ID)
             voice?.shutdown()
         }
         super.onDestroy()
-        if (--windows == 0) stayOn.windowClosed()
+        closed()
+    }
+
+    private fun closed() {
+        if (openWindow !== this) return
+        openWindow = null
+        stayOn.windowClosed()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
