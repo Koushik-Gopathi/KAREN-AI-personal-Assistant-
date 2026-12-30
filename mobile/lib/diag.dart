@@ -34,20 +34,41 @@ class Diag {
 /// The checks for her name while she sleeps: how many, and which ones failed or were slow. Never the words heard.
 class WakeChecks {
   static const _kept = 5;
-  int done = 0, withoutWords = 0;
+  int _worked = 0, _failed = 0, _slow = 0, _withoutWords = 0;
   final _troubles = <(String, DateTime)>[]; // newest first
 
-  void trouble(String what) {
+  /// A check was answered; [slowMs] is how long it took if that was too long.
+  void worked({required bool words, int? slowMs}) {
+    _worked++;
+    if (!words) _withoutWords++;
+    if (slowMs == null) return;
+    _slow++;
+    _note('slow: ${(slowMs / 1000).toStringAsFixed(1)} s');
+  }
+
+  void failed(String reason) {
+    _failed++;
+    _note('failed: $reason');
+  }
+
+  void _note(String what) {
     _troubles.insert(0, (what, DateTime.now()));
     if (_troubles.length > _kept) _troubles.removeLast();
   }
 
   void clear() {
-    done = withoutWords = 0;
+    _worked = _failed = _slow = _withoutWords = 0;
     _troubles.clear();
   }
 
-  String get summary => done == 0 ? 'none yet' : '$done done${withoutWords > 0 ? ', $withoutWords without words' : ''}';
+  String get summary => _worked + _failed == 0
+      ? 'none yet'
+      : [
+          '${_worked + _failed} done',
+          if (_failed > 0) '$_failed failed',
+          if (_slow > 0) '$_slow slow',
+          if (_withoutWords > 0) '$_withoutWords without words',
+        ].join(', ');
 
   /// The last few that failed or were slow, newest first, one on each line.
   String get troubles => [for (final (what, at) in _troubles) '$what · ${Diag.ago(at)}'].join('\n');

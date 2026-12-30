@@ -133,7 +133,12 @@ class Assistant extends ChangeNotifier {
   String get status {
     if (error != null) return error!;
     return switch (mode) {
-      OrbMode.sleep => passive ? 'say “${Store.instance.wakeWord}” to wake' : 'tap to wake',
+      OrbMode.sleep => !passive
+          ? 'tap to wake'
+          : switch (deepgram.wakeTrouble) {
+              null => 'say “${Store.instance.wakeWord}” to wake',
+              final trouble => "can't hear “${Store.instance.wakeWord}”: ${trouble.reason}",
+            },
       OrbMode.listening => 'listening...',
       OrbMode.thinking => detail.isNotEmpty ? '${detail.replaceAll(RegExp(r'\.+$'), '')}...' : 'thinking...',
       OrbMode.speaking => 'speaking...',
@@ -141,7 +146,7 @@ class Assistant extends ChangeNotifier {
   }
 
   String get hint => switch (mode) {
-        OrbMode.sleep => passive ? 'or tap the orb' : 'tap the orb',
+        OrbMode.sleep => passive && deepgram.wakeTrouble == null ? 'or tap the orb' : 'tap the orb',
         OrbMode.listening => 'speak naturally · say “${Store.instance.wakeWord}” to sleep',
         OrbMode.thinking => 'tap to cancel',
         OrbMode.speaking => 'tap to interrupt',
@@ -197,6 +202,7 @@ class Assistant extends ChangeNotifier {
       final (wav, gen) = next;
       if (awake || gen != _gen) continue; // something else has happened since it was said
       final text = await deepgram.wakeCheck(wav);
+      notifyListeners(); // it may have changed the status line
       if (awake || gen != _gen) continue;
       final request = text == null ? null : wakeRequest(text, onScreen: !_offScreen);
       // not waited for: she may be asleep again, and listening, before that request is over

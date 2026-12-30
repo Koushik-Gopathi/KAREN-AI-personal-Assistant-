@@ -3,13 +3,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HandshakeException, SocketException;
-import 'dart:typed_data';
 
 import 'package:anvi/assistant.dart';
 import 'package:anvi/config.dart';
 import 'package:anvi/diag.dart';
 import 'package:anvi/orb.dart';
+import 'package:anvi/screens.dart';
 import 'package:anvi/store.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -144,5 +145,106 @@ void main() {
     karen.dispose();
     thinking!.complete();
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  const normal = 'say “Karen” to wake';
+  Future<http.Response> Function(int) answers(int code) => (_) async => http.Response('{}', code);
+  for (final (what, how, reason) in <(String, Future<http.Response> Function(int), String)>[
+    ('no internet', (_) async => throw const SocketException('Failed host lookup'), 'no internet'),
+    ('a dropped connection', (_) async => throw http.ClientException('Connection closed'), 'no internet'),
+    ('a Wi-Fi that wants a login first', (_) async => throw const HandshakeException('bad certificate'), 'no internet'),
+    ('no answer in time', (_) => Completer<http.Response>().future, 'the internet is too slow'),
+    ('an upload the service gave up on', answers(408), 'the internet is too slow'),
+    ('a rejected key', answers(401), "the speech service's key was rejected"),
+    ('a key without access', answers(403), "the speech service's key was rejected"),
+    ('no credit left', answers(402), "the speech service's credit is finished"),
+    ('too many requests', answers(429), "the speech service isn't answering"),
+    ('a broken service', answers(503), "the speech service isn't answering"),
+    ('an answer that makes no sense', (_) async => http.Response('<html>', 200), "the speech service isn't answering"),
+  ]) {
+    testWidgets('$what: after two failed checks in a row the status line says so', (tester) async {
+      speech = how;
+      await karen.startPassive();
+      say(1);
+      await tester.pump(const Duration(seconds: 6));
+      expect(karen.status, normal);
+      expect(Diag.wakeChecks.troubles, contains(reason));
+      say(2);
+      await tester.pump(const Duration(seconds: 6));
+      expect(karen.status, "can't hear “Karen”: $reason");
+      expect(karen.hint, 'tap the orb');
+      karen.dispose();
+    });
+  }
+
+  testWidgets('the reason goes away when a check works again, and the screen is told', (tester) async {
+    var shown = '';
+    karen.addListener(() => shown = karen.status);
+    speech = answers(503);
+    await karen.startPassive();
+    for (final recording in [1, 2]) {
+      say(recording);
+      await tester.pump();
+    }
+    expect(shown, contains("isn't answering"));
+    speech = (_) async => understood('somebody else talking');
+    say(3);
+    await tester.pump();
+    expect(shown, normal);
+    speech = answers(503);
+    say(4);
+    await tester.pump();
+    expect(shown, normal); // counted from the start again
+    karen.dispose();
+  });
+
+  testWidgets('a request understood while awake also takes the reason away', (tester) async {
+    speech = answers(503);
+    await karen.startPassive();
+    for (final recording in [1, 2]) {
+      say(recording);
+      await tester.pump();
+    }
+    await karen.tap();
+    expect(karen.status, 'listening...');
+    speech = (_) async => understood('bye Karen');
+    say(3);
+    await tester.pump();
+    expect(karen.mode, OrbMode.sleep);
+    expect(karen.status, normal);
+    karen.dispose();
+  });
+
+  testWidgets('Diagnostics counts the checks and names the failed and slow ones, without what was heard', (tester) async {
+    await karen.startPassive();
+    speech = (_) => Future.delayed(const Duration(seconds: 3), () => understood('my secret plan'));
+    say(1);
+    await tester.pump(const Duration(seconds: 3));
+    speech = answers(402);
+    say(2);
+    await tester.pump();
+    speech = (_) async => understood('');
+    say(3);
+    await tester.pump();
+    expect(Diag.wakeChecks.summary, '3 done, 1 failed, 1 slow, 1 without words');
+    final lines = Diag.wakeChecks.troubles.split('\n');
+    expect(lines, hasLength(2));
+    expect(lines.first, startsWith("failed: the speech service's credit is finished (402)"));
+    expect(lines.last, startsWith('slow: '));
+    expect(Diag.wakeChecks.troubles, isNot(contains('secret')));
+    karen.dispose();
+  });
+
+  testWidgets('the Diagnostics page shows them', (tester) async {
+    await karen.startPassive();
+    speech = answers(401);
+    say(1);
+    await tester.pump();
+    await tester.pumpWidget(MaterialApp(home: DiagnosticsScreen(anvi: karen, granted: const {})));
+    expect(find.textContaining('1 done, 1 failed'), findsOneWidget);
+    expect(find.textContaining('key was rejected (401)'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 21)); // the page's own checks of the services end
+    karen.dispose();
   });
 }
