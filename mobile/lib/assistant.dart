@@ -184,18 +184,25 @@ class Assistant extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The newest thing heard while a check was under way, checked next.
+  (Uint8List wav, int gen)? _nextWake;
+
   Future<void> _onWakeCandidate(Uint8List wav) async {
-    if (awake || _checkingWake) return;
+    if (awake) return;
+    _nextWake = (wav, _gen);
+    if (_checkingWake) return;
     _checkingWake = true;
-    try {
+    for (var next = _nextWake; next != null; next = _nextWake) {
+      _nextWake = null;
+      final (wav, gen) = next;
+      if (awake || gen != _gen) continue; // something else has happened since it was said
       final text = await deepgram.wakeCheck(wav);
+      if (awake || gen != _gen) continue;
       final request = text == null ? null : wakeRequest(text, onScreen: !_offScreen);
-      if (!awake && request != null) await wakeUp(request);
-    } catch (_) {
-      // offline for a moment: keep listening
-    } finally {
-      _checkingWake = false;
+      // not waited for: she may be asleep again, and listening, before that request is over
+      if (request != null) unawaited(wakeUp(request).catchError((Object e) => Diag.error('waking up: $e')));
     }
+    _checkingWake = false;
   }
 
   Future<void> wakeUp([String request = '']) async {

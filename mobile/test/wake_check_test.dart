@@ -85,4 +85,64 @@ void main() {
     expect(karen.awake, isTrue);
     karen.dispose();
   });
+
+  testWidgets('what is said during a slow check is not lost: the newest is checked next', (tester) async {
+    final slow = Completer<http.Response>();
+    speech = (recording) async => recording == 1 ? slow.future : understood('Karen');
+    await karen.startPassive();
+    for (final recording in [1, 2, 3]) {
+      say(recording);
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(checked, [1]); // one at a time
+    slow.complete(understood('')); // the first was only noise
+    await tester.pump();
+    expect(checked, [1, 3]);
+    expect(karen.awake, isTrue);
+    karen.dispose();
+  });
+
+  testWidgets('once she is awake, what else was waiting is not checked', (tester) async {
+    final slow = Completer<http.Response>();
+    speech = (_) => slow.future;
+    await karen.startPassive();
+    say(1);
+    say(2);
+    slow.complete(understood('Karen'));
+    await tester.pump();
+    expect(karen.awake, isTrue);
+    expect(checked, [1]);
+    karen.dispose();
+  });
+
+  testWidgets('a late check does not wake her again after she was put to sleep', (tester) async {
+    final slow = Completer<http.Response>();
+    speech = (_) => slow.future;
+    await karen.startPassive();
+    say(1);
+    await karen.tap(); // tired of waiting, the user taps the orb
+    await karen.tap(); // and is done
+    expect(karen.mode, OrbMode.sleep);
+    slow.complete(understood('Karen'));
+    await tester.pump();
+    expect(karen.awake, isFalse);
+    karen.dispose();
+  });
+
+  testWidgets('put to sleep while the Brain is still busy, she hears her name', (tester) async {
+    thinking = Completer<void>();
+    speech = (recording) async => understood(recording == 1 ? 'Karen, how is the weather today?' : 'Karen');
+    await karen.startPassive();
+    say(1);
+    await tester.pump();
+    expect(karen.mode, OrbMode.thinking);
+    await karen.tap(); // cancels
+    await karen.tap(); // sleeps
+    say(2);
+    await tester.pump();
+    expect(karen.awake, isTrue);
+    karen.dispose();
+    thinking!.complete();
+    await tester.pump(const Duration(seconds: 1));
+  });
 }
