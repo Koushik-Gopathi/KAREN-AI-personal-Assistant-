@@ -67,13 +67,13 @@ class AnviConfig {
   static List<BrainRoute> routesOf(String name) =>
       [for (final m in (brains[name]!['models'] as List).cast<String>()) BrainRoute(name, m)];
 
-  /// Where to send this turn, best first. The smart mix keeps free Groq for chat and pays for Claude only
-  /// when the user asked for something to be done; each is the other's fallback. A single choice comes first
-  /// and is left only when it can't answer, and then only for a free Brain: nobody is moved to a paid one.
-  List<BrainRoute> turnRoutes(bool wantsAction) {
+  /// Where to send this turn, best first. The smart mix keeps free Groq for talk and small jobs, and pays for
+  /// Claude only for [work] with several steps; each is the other's fallback. A single choice comes first and is
+  /// left only when it can't answer, and then only for a free Brain: nobody is moved to a paid one.
+  List<BrainRoute> turnRoutes(bool work) {
     final groq = routesOf('groq');
     return switch (brainName) {
-      'mix' when wantsAction => [...routesOf('openrouter'), ...groq],
+      'mix' when work => [...routesOf('openrouter'), ...groq],
       'mix' => [...groq, ...routesOf('openrouter')],
       'groq' => [...groq, if (openrouterKey.isNotEmpty) ...routesOf('openrouter_free')],
       final name => [...routesOf(name), ...groq],

@@ -14,7 +14,7 @@ class BrainTools {
       'function': {
         'name': name,
         'description': 'Change which Brain (AI) you think with, the same choice as in Settings, when the user says so: "use '
-            'Smart mix" (free Groq for talk, paid Claude Haiku for work), "stay on Groq", "use the paid one". Which one you '
+            'Smart mix" (free Groq for talk, paid Claude Haiku for work with several steps), "stay on Groq", "use the paid one". Which one you '
             'use now, and why you changed, is in the facts about your Brain: never guess it or search the web for it.',
         'parameters': {
           'type': 'object',

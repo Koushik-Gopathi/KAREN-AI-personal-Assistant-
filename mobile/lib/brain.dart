@@ -58,6 +58,17 @@ final _claimsDone = RegExp(
     r'sent|typed|started|stopped|turned|changed|downloaded|locked|playing|paused|called|has been|have been|is now)\b',
     caseSensitive: false);
 
+/// Whether [text] asks for several things to be done, one after another: "set an alarm for 6 and message Ravi". Only
+/// what is plain from the words. Other work shows itself when a second step is needed.
+bool _asksForSteps(String text) => _twoActions.hasMatch(text) && !_question.hasMatch(text);
+const _action = r'(?:call|phone|ring|dial|message|text|whatsapp|send|tell(?! me)|reply|open|close|play|pause|start|stop|set|turn|'
+    r'switch|put|add|save|delete|remove|create|make(?! (?:it|this|that|them)\b)|write|read|check|find|search|look up|show|'
+    r'remind|navigate|take me|mute|lock|install|run|move|copy|rename|book|schedule|note)\b';
+final _twoActions = RegExp(
+    '\\b$_action.*?(?:\\b(?:and|then|also|after that)\\b|[,.;])\\W+(?:(?:and|then|also|after that|please)\\W+)*$_action',
+    caseSensitive: false, dotAll: true);
+final _question = RegExp(r"^\W*(?:karen\W+)?(?:what|why|how|who|when|where|which|explain|is|are|does|did)\b", caseSensitive: false);
+
 /// Groq chat with tool calling, streamed. Runs on the phone; PC actions go through the PC.
 class Brain {
   final AnviConfig cfg;
@@ -323,7 +334,10 @@ class Brain {
     final turnStart = convo.length - 1;
     final executed = <String>{};
     var maxSteps = _maxSteps;
+    var work = _asksForSteps(userText); // with several steps, as far as is known by now
+    var rounds = 0; // of tools that did something
     void startProtocol(Map p) {
+      if ((p['steps'] as List).length > 1) work = true;
       // long protocols get the steps they need
       maxSteps = (_maxSteps + (p['steps'] as List).length * 2).clamp(_maxSteps, 32);
     }
@@ -359,7 +373,7 @@ class Brain {
         var content = '';
         final hold = wantsAction && !acted && !nudged;
         await for (final delta in _streamWithFallback(
-            convo, step < maxSteps - 1 && !noTools && !onlyGreeting, wantsAction || executed.isNotEmpty, me)) {
+            convo, step < maxSteps - 1 && !noTools && !onlyGreeting, work, me)) {
           if (me.cancelled) return;
           if (delta.containsKey('_wait')) {
             yield StatusUpdate('${delta['_why']}, continuing in ${delta['_wait']}s');
@@ -404,6 +418,8 @@ class Brain {
         finalText += content;
         if (fresh.isEmpty) break;
         executed.addAll(fresh.map(_key));
+        // getting tools or a list of steps is not a step
+        if (fresh.any((c) => c['name'] != MoreTools.name && c['name'] != 'run_protocol') && ++rounds > 1) work = true;
 
         convo.add({
           'role': 'assistant',
@@ -583,13 +599,13 @@ class Brain {
   /// Sends [msgs] to the first route that can answer. One that fails is left alone for a while and the next is
   /// asked; when all are resting, waits for the first to be ready again, up to [_longestWait] altogether.
   Stream<Map<String, dynamic>> _streamWithFallback(List<Map<String, dynamic>> msgs, bool useTools,
-      bool wantsAction, _TurnState turn) async* {
+      bool work, _TurnState turn) async* {
     final private = turn.private;
     var routes = <BrainRoute>[];
     var waited = Duration.zero;
     var networkFailures = 0;
     for (var round = 0; round < 6; round++) {
-      routes = private ? _privateRoutes(msgs) : cfg.turnRoutes(wantsAction);
+      routes = private ? _privateRoutes(msgs) : cfg.turnRoutes(work);
       final unreachable = <String>{}; // services
       var online = false; // some service answered, if only with an error
       void restUnreachable() {
@@ -606,7 +622,7 @@ class Brain {
           continue;
         }
         if (unreachable.contains(route.service)) continue;
-        final by = Answerer(route, _why(passed, private, wantsAction));
+        final by = Answerer(route, _why(passed, private, work));
         var begun = false; // from here on it is never started again on another route
         try {
           await for (final delta in _stream(_withBrainFacts(msgs, by), useTools, route, private)) {
@@ -664,7 +680,7 @@ class Brain {
   }
 
   /// Why a question goes to the route after those [passed] over: what was wrong with them, or the user's choice.
-  String _why(List<(BrainRoute, Trouble)> passed, bool private, bool wantsAction) {
+  String _why(List<(BrainRoute, Trouble)> passed, bool private, bool work) {
     if (passed.isNotEmpty) {
       final first = <String, String>{}; // one reason for each service
       for (final (route, trouble) in passed) {
@@ -674,7 +690,7 @@ class Brain {
     }
     if (cfg.brainName != Store.instance.brain) return 'there is no OpenRouter key on this phone';
     return switch (cfg.brainName) {
-      'mix' when !private => 'Smart mix uses it for ${wantsAction ? 'work' : 'talk'}',
+      'mix' when !private => 'Smart mix uses it for ${work ? 'work with several steps' : 'talk and small jobs'}',
       'groq' => 'the user chose it',
       _ when private => 'this Chat has private words, which go to Groq first',
       _ => 'the user chose it',

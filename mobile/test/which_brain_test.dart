@@ -90,13 +90,14 @@ void main() {
     store.brain = smartMix;
     final karen = ai.brain();
     ai.script.add(const Say('Done.'));
-    await say(karen, 'write a poem about rain');
+    await say(karen, 'open Spotify and turn the volume up');
     expect(ai.sent.last.model, contains('haiku'));
     await say(karen, 'what is photosynthesis');
     await say(karen, 'what is osmosis');
     final facts = await askWhich(karen);
-    expect(facts, contains('Your last answer came from Groq, the free one, because Smart mix uses it for talk.'));
-    expect(facts, contains('Before that you used Claude Haiku, the paid one, because Smart mix uses it for work.'));
+    expect(facts, contains('Your last answer came from Groq, the free one, because Smart mix uses it for talk and small jobs.'));
+    expect(facts,
+        contains('Before that you used Claude Haiku, the paid one, because Smart mix uses it for work with several steps.'));
   });
 
   test('private words stay on Groq, and that is the reason she gives', () async {
