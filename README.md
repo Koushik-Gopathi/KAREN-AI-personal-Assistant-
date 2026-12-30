@@ -144,6 +144,8 @@ Settings → **Brain**:
 
 Add `OPENROUTER_API_KEY` to `.env` for the OpenRouter choices (get a key at [openrouter.ai](https://openrouter.ai)). Claude caches the unchanging start of the prompt (tools + system prompt), so repeat requests cost about a tenth; Diagnostics shows the day's spend and how much came from the cache.
 
+On the phone, Smart mix uses free Groq for talk and small jobs, and Claude Haiku 5.5 for work with several steps or when Groq is busy. What Karen pays for by herself (Smart mix, private Chats, checking messages) stops at ₹1 a day; then she goes on with free Groq. Ask "how much did you spend today?".
+
 ## Telugu and Hindi
 
 Pick the language in Settings (laptop ⚙ or phone ⚙). Karen then listens with Groq Whisper and replies in Telugu or Hindi script. For a natural voice add a free [Sarvam AI](https://sarvam.ai) key to `.env` as `SARVAM_API_KEY` (and rescan the setup code on the phone); without it, the device's own Telugu/Hindi voice is used if one is installed.

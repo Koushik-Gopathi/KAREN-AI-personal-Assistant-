@@ -112,7 +112,11 @@ class Brain {
   final _used = Expando<Set<ToolGroup>>();
 
   List<Map<String, dynamic>> get _tools =>
-      [for (final t in toolsOf(_groups)) if (!_noWeb || t['function']['name'] != _webSearch) t, if (_screen != null) ScreenTools.questionTool, if (_usePc) ...tools.pc.toolDefs];
+      [
+        for (final t in toolsOf(_groups)) if (!_noWeb || t['function']['name'] != _webSearch) t,
+        if (_screen != null) ScreenTools.questionTool,
+        if (_usePc) ...tools.pc.toolDefs,
+      ];
 
   void _markUsed(Turn turn, Iterable<ToolGroup> groups) {
     (_used[turn] ??= {}).addAll(groups);
