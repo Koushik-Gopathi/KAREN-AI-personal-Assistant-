@@ -73,6 +73,16 @@ final phoneTools = [
         'no_message': {'type': 'boolean', 'description': 'true only to just open the chat'},
       },
       ['number']),
+  _tool(
+      whoIsTool,
+      'Whom the user means by a name, for calls and messages: "Amma is Lakshmi", "Nandan is someone else now", "forget who Nandan '
+          'is", "who is Amma?". For this use it instead of remember and forget.',
+      {
+        'called': _str('what the user calls them, in their word: Amma'),
+        'person': _str('the name in the contacts as the user said it: Lakshmi. Leave out to only ask'),
+        'forget': {'type': 'boolean', 'description': 'true to forget it, or when it is someone else now'},
+      },
+      ['called']),
   _tool('set_alarm', 'Set an alarm on the phone.', {
     'hour': {'type': 'integer', 'description': '0-23'},
     'minute': {'type': 'integer', 'description': '0-59'},
@@ -111,6 +121,7 @@ String toolStatus(String name, Map args) => name == ChatTools.name ? ChatTools.s
       'open_link' => 'opening link',
       'call_number' => 'opening dialer',
       'send_sms' || 'whatsapp_message' => 'preparing message',
+      whoIsTool => args['forget'] == true ? 'forgetting who that is' : 'checking who that is',
       'set_alarm' => 'setting alarm',
       'set_timer' => 'starting timer',
       'navigate_to' => 'opening maps',
@@ -141,7 +152,7 @@ class Tools {
   final AnviConfig cfg;
   final http.Client client;
   late final PcBridge pc = PcBridge(cfg);
-  final _guard = MessageGuard();
+  final _guard = MessageGuard(learned: Store.instance.knows);
 
   /// Whether what the user says in [turn] may answer Karen's question about a message.
   bool expectingWords(int turn) => _guard.expecting(turn);
@@ -153,6 +164,10 @@ class Tools {
   /// mean, or ask about the next.
   Future<String?> goOn(int turn, String said, String lastReply) => _guard.answer(turn, said, lastReply, (name) async {
         final everyone = [for (final c in await contacts(ask: false) ?? <SavedContact>[]) if (c.numbers.isNotEmpty) c];
+        final known = knownAs(name, Store.instance.knownPeople);
+        if (known != null && !known.bySound) {
+          if (known.person.among(everyone) case final person?) return Exactly(person);
+        }
         return findPerson(name, everyone, recent: contactsOf(await _recent(), everyone));
       });
 
@@ -238,6 +253,8 @@ class Tools {
             Store.instance.hasContacted(RecentPerson(person.name, DateTime.now(), number: person.number));
           }
           return {...result, if (person.name.isNotEmpty) 'contact': person.name};
+        case whoIsTool:
+          return await _whoIs(arg('called'), arg('person'), flag('forget'), turn, userText, lastReply);
         case 'set_alarm':
           return await PhoneActions.alarm(number('hour'), number('minute'), arg('label'));
         case 'set_timer':
@@ -306,10 +323,40 @@ class Tools {
     };
   }
 
+  /// "Amma is Lakshmi", "Nandan is someone else now", "forget who Nandan is", "who is Amma?".
+  Future<Map<String, dynamic>> _whoIs(String called, String who, bool forget, int turn, String userText, String lastReply) async {
+    final nick = heardAs(called, '${_guard.allSaid(turn, userText)}\n$lastReply');
+    if (nick == null) return {'error': 'nothing changed: the user did not say "$called". Use their own word for the person.'};
+    final store = Store.instance;
+    if (forget || someoneElse(who) == '') {
+      final was = store.forgetPerson(nick);
+      final next = saysOther(userText);
+      if (next) _guard.askedForName(called: '', tool: whoIsTool, turn: turn, said: userText, karenSaid: lastReply, nick: nick);
+      return {
+        if (was != null) 'forgot': 'that $nick is $was' else 'note': 'nothing was remembered about $nick',
+        if (next) 'ask_user': 'who $nick is now',
+      };
+    }
+    if (who.isEmpty) {
+      final known = knownAs(nick, store.knownPeople)?.person;
+      return known == null ? {'error': 'the user never told you who $nick is; they can say who it is'} : {nick: known.name};
+    }
+    final (:person, :told) = await _find(whoIsTool, who, turn, userText, lastReply, message: '', saying: '', nick: nick);
+    if (person == null) return told!;
+    final contact = person.contact;
+    if (contact == null) return {'error': 'nothing was remembered: that number is not in the contacts'};
+    if (!person.sure) {
+      return _guard.askWho([contact],
+          others: person.others, called: person.called, tool: whoIsTool, turn: turn, said: userText, karenSaid: lastReply, nick: nick);
+    }
+    store.knows(nick, contact);
+    return {'remembered': '$nick is ${contact.name}'};
+  }
+
   /// Who the user means by [who], for [tool]; or what to tell the Brain when that isn't clear. The [message] for them is
   /// kept while Karen asks.
   Future<({_Person? person, Map<String, dynamic>? told})> _find(String tool, String who, int turn, String userText, String lastReply,
-      {required String message, required String saying}) async {
+      {required String message, required String saying, String nick = ''}) async {
     ({_Person? person, Map<String, dynamic>? told}) tell(Map<String, dynamic> result) {
       _guard.notYet(turn, userText);
       return (person: null, told: _guard.askedAnew(turn) ?? result);
@@ -318,7 +365,7 @@ class Tools {
     ({_Person? person, Map<String, dynamic>? told}) ask(List<SavedContact> people, List<SavedContact> others, String called) => (
           person: null,
           told: _guard.askWho(people, others: others, called: called, tool: tool, turn: turn, said: userText, karenSaid: lastReply,
-              message: message, saying: saying)
+              message: message, saying: saying, nick: nick)
         );
 
     final all = _guard.allSaid(turn, userText);
@@ -327,6 +374,7 @@ class Tools {
       return tell({'ask_user': 'Nothing was opened. Ask the user who they mean, and stop there.'});
     }
 
+    final known = Store.instance.knownPeople;
     SavedContact contact;
     var sure = true, called = who.trim(), others = const <SavedContact>[];
     SavedNumber? number; // the only one that can be meant
@@ -334,15 +382,14 @@ class Tools {
       final digits = who.replaceAll(RegExp(r'\D'), '');
       final given = all.replaceAll(RegExp(r'[\s()+-]'), '').contains(digits);
       number = SavedNumber(who);
-      final owner = digits.length < 6 || (given && tool != lookUpTool)
-          ? null
-          : settled ?? (await contacts(ask: false))?.where((c) => c.has(who)).firstOrNull;
+      final everyone = digits.length < 6 || (given && tool != lookUpTool) || settled != null ? null : await contacts(ask: false);
+      final owner = digits.length < 6 || (given && tool != lookUpTool) ? null : settled ?? everyone?.where((c) => c.has(who)).firstOrNull;
       if (owner == null) {
         return (person: _Person('', number, null, sure: given, called: ''), told: null);
       }
       // the Brain chose this person, by a number the user didn't say
       contact = owner;
-      sure = given || settled != null || saidWholeName(owner.name, all);
+      sure = given || settled != null || saidWholeName(owner.name, all) || knownFrom(who, all, known, everyone ?? const []) != null;
       called = partSaid(owner.name, all);
     } else if (settled != null) {
       contact = settled;
@@ -357,12 +404,24 @@ class Tools {
       }
       final notThem = _guard.notThem(turn); // the user has just said no to them
       final reachable = [for (final c in everyone) if (c.numbers.isNotEmpty && !notThem.any(c.isSameAs)) c];
+      var knew = knownFrom(called, all, known, reachable), another = false;
+      final name = someoneElse(called) ?? '';
+      if ((name.isEmpty ? knew : knownAs(name, known)) case final not? when name.isNotEmpty || saidAnother(not.person.called, userText)) {
+        // "the other Nandan": not the one she knows, who still is Nandan
+        reachable.removeWhere((c) => not.person.among([c]) != null);
+        called = not.person.called;
+        another = true;
+        knew = null;
+      }
       final lately = await _recent(), recent = contactsOf(lately, reachable);
       Found found;
       if (_guard.offered(called, turn) case final one?) {
         // one of those she read out, but the user's answer didn't clearly say so
         found = Close(one);
         called = '';
+      } else if (knew?.person.among(reachable) case final person? when !knew!.bySound || findPerson(called, reachable) is! Exactly) {
+        found = Exactly(person);
+        called = knew.person.called;
       } else {
         found = findPerson(called, reachable, recent: recent);
         if (found case Exactly(:final person) when !saidWholeName(person.name, all)) {
@@ -371,6 +430,11 @@ class Tools {
           found = part.isEmpty ? Close(person) : findPerson(part, reachable, recent: recent);
           called = part;
         }
+      }
+      if (found is Nobody && knew != null) {
+        // the person she knows by this name is saved with another one now
+        final renamed = reachable.where((c) => knew!.person.numbers.any(c.has)).firstOrNull;
+        if (renamed != null) found = Close(renamed);
       }
       // a chat with someone who isn't in the contacts
       final unsaved = switch (found) {
@@ -391,6 +455,7 @@ class Tools {
         Several(:final people) => '${people.length} fit, so I ask',
         Nobody() => unsaved == null ? 'nobody is close' : 'only a chat is, without a contact',
       }}';
+      if (another && found is! Nobody) called = '';
       switch (found) {
         case Exactly(:final person):
           contact = person;
@@ -402,7 +467,7 @@ class Tools {
           return ask(people, less, called);
         case Nobody():
           final without = findPerson(called, [for (final c in everyone) if (c.numbers.isEmpty) c]);
-          _guard.askedForName(called: called, tool: tool, turn: turn, said: userText, karenSaid: lastReply, message: message, saying: saying);
+          _guard.askedForName(called: called, tool: tool, turn: turn, said: userText, karenSaid: lastReply, message: message, saying: saying, nick: nick);
           return tell({
             'error': switch (without) {
               _ when unsaved != null => "the user has a WhatsApp chat with $unsaved, but $unsaved isn't saved in the contacts, so you have no number",
@@ -415,7 +480,7 @@ class Tools {
       }
     }
 
-    if (tool == lookUpTool) return (person: _Person(contact.name, number, contact, sure: sure, called: called, others: others), told: null);
+    if (tool == lookUpTool || tool == whoIsTool) return (person: _Person(contact.name, number, contact, sure: sure, called: called, others: others), told: null);
 
     var choice = number != null ? [number] : tool == 'call_number' ? contact.forCall : contact.forMessage;
     if (choice.isEmpty) {
@@ -429,8 +494,9 @@ class Tools {
     }
     if (choice.length > 1 && sure) {
       final meant = [for (final n in choice) if (RegExp('\\b${RegExp.escape(n.label)}\\b', caseSensitive: false).hasMatch(userText)) n];
-      if (meant.length != 1) return ask([for (final n in choice) contact.withOnly(n)], const [], contact.name);
-      choice = meant;
+      final before = saysOther(userText) ? null : pickedNumber(contact, known);
+      if (meant.length != 1 && !choice.contains(before)) return ask([for (final n in choice) contact.withOnly(n)], const [], contact.name);
+      choice = meant.length == 1 ? meant : [before!];
     }
     return (
       person: _Person(contact.name, choice.length == 1 ? choice.single : null, contact, sure: sure, called: called, others: others),

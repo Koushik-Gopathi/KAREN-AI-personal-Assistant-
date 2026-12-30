@@ -44,7 +44,10 @@ String internationalNumber(String number) {
 class SavedContact {
   final String name;
   final List<SavedNumber> numbers; // each number once
-  SavedContact(this.name, Iterable<SavedNumber> numbers) : numbers = _once(numbers);
+  final String savedName; // [name] without the number that tells it apart
+  SavedContact(this.name, Iterable<SavedNumber> numbers, {String? savedName})
+      : numbers = _once(numbers),
+        savedName = savedName ?? name;
 
   static List<SavedNumber> _once(Iterable<SavedNumber> numbers) {
     final all = <String, SavedNumber>{};
@@ -65,7 +68,8 @@ class SavedContact {
       : numbers.any((n) => other.has(n.number)) && (_startsLike(name, other.name) || _startsLike(other.name, name));
 
   /// This person with only [number], which then is in the name.
-  SavedContact withOnly(SavedNumber number) => SavedContact('$name (${number.spoken})', [number]);
+  SavedContact withOnly(SavedNumber number) => SavedContact('$name (${number.spoken})', [number], savedName: name);
+  bool get _hasOnly => name != savedName;
 
   static bool _startsLike(String a, String b) => _Word.joined(_words(a)).letters.startsWith(_Word.joined(_words(b)).letters);
 
@@ -114,6 +118,104 @@ List<SavedContact> contactsOf(List<RecentPerson> recent, List<SavedContact> cont
     for (final r in [...recent]..sort((a, b) => b.at.compareTo(a.at)))
       ...?(r.isChat ? byName[_Word.joined(_words(r.name)).letters] : byNumber[r.number]),
   }.toList();
+}
+
+/// What the user calls someone in the contacts: they said yes to it, or told her ("Amma is Lakshmi").
+class KnownPerson {
+  final String called;
+  final String name; // as it is saved in the contacts
+  final List<String> numbers; // with the country code
+  final bool picked; // the user picked this one of their numbers
+
+  KnownPerson(this.called, SavedContact person)
+      : name = person.savedName,
+        numbers = [for (final n in person.numbers) n.international],
+        picked = person._hasOnly;
+
+  Map<String, dynamic> toJson() => {'called': called, 'name': name, 'numbers': numbers, if (picked) 'picked': true};
+  KnownPerson.fromJson(Map m)
+      : called = m['called'],
+        name = m['name'],
+        numbers = [for (final n in m['numbers'] as List) n as String],
+        picked = m['picked'] == true;
+
+  /// This person among [contacts]; null when they are gone, or have another name now.
+  SavedContact? among(Iterable<SavedContact> contacts) {
+    final same = [for (final c in contacts) if (_sameWords(c.savedName, name) && numbers.any(c.has)) c];
+    return same.length < 2 ? same.firstOrNull : SavedContact(same.first.name, [for (final c in same) ...c.numbers]);
+  }
+
+  /// Whether this says no more than the contacts do.
+  bool get isPlain => !picked && isFor(name);
+
+  /// Whether [called] is the same name, letter for letter or in another script. "Rahul sir" isn't "Rahul".
+  bool isFor(String called) => _key(this.called).isSameAs(_key(called));
+  bool _soundsLike(String called) => _key(this.called).sound == _key(called).sound;
+
+  static _Word _key(String called) {
+    final words = _words(called), name = [for (final w in words) if (!_around.contains(w.letters)) w];
+    return _Word.joined(name.isEmpty ? words : name);
+  }
+}
+
+/// Whom the user means by a name she knows; [bySound] when it was heard with another spelling.
+typedef Known = ({KnownPerson person, bool bySound});
+
+/// The one of [known] that is [called] this. With several of the same sound, none.
+Known? knownAs(String called, List<KnownPerson> known) {
+  if (_words(called).isEmpty) return null;
+  final same = known.where((k) => k.isFor(called)).lastOrNull;
+  if (same != null) return (person: same, bySound: false);
+  final alike = known.where((k) => k._soundsLike(called)).toList();
+  return alike.isEmpty || alike.any((k) => !_sameWords(k.name, alike.last.name)) ? null : (person: alike.last, bySound: true);
+}
+
+/// Whom the user means when they [said] a name she knows. [who] is what the Brain made of it: that name, or the person's
+/// name or number in the [contacts].
+Known? knownFrom(String who, String said, List<KnownPerson> known, List<SavedContact> contacts) {
+  final heard = heardAs(who, said);
+  final found = (heard == null ? null : knownAs(heard, known)) ??
+      known
+          .where((k) => saidWholeName(k.called, said) && ((k.among(contacts)?.has(who) ?? false) || _sameWords(k.name, who)))
+          .map((k) => (person: k, bySound: false))
+          .lastOrNull;
+  if (found == null) return null;
+  // they said "Nandan Kumar", who is someone else
+  final person = found.person;
+  final fuller = contacts.any((c) => !_sameWords(c.name, person.name) && !person.isFor(c.name) && fitsName(person.called, c.name) &&
+      saidWholeName(c.name, said));
+  return fuller ? null : found;
+}
+
+/// The name [who] in the words in which the user [said] it, perhaps spelled differently; null when they didn't say all of it.
+String? heardAs(String who, String said) {
+  if (saidWholeName(who, said)) return who;
+  final part = partSaid(who, said);
+  return part.isNotEmpty && _words(part).length == _nameOnly(_words(who)).length ? part : null;
+}
+
+/// "The other Nandan", "someone else": the name in it, '' when there is none. Null when it is nobody else.
+String? someoneElse(String who) {
+  final words = _words(who);
+  if (!words.any((w) => _other.hasMatch(w.raw))) return null;
+  return [for (final w in words) if (!_other.hasMatch(w.raw) && !_aroundAnswer.contains(w.raw) && w.raw != 'now') w.raw].join(' ');
+}
+
+/// Whether the user [said] "the other Nandan", or "not Nandan", where [name] is Nandan.
+bool saidAnother(String name, String said) {
+  final words = _words(said), first = _words(name).firstOrNull;
+  return first != null &&
+      [for (var i = 1; i < words.length; i++) if (words[i].isSameAs(first) || (words[i].withoutEnding?.isSameAs(first) ?? false)) words[i - 1].raw]
+          .any((before) => _other.hasMatch(before) || _not.contains(before));
+}
+
+/// Whether the user [said] that it is someone or something else than before: "his other number".
+bool saysOther(String said) => _words(said).any((w) => _other.hasMatch(w.raw));
+
+/// The number the user picked for [person] before, if they have it still.
+SavedNumber? pickedNumber(SavedContact person, List<KnownPerson> known) {
+  final pick = known.where((k) => k.picked && k.among([person]) != null).lastOrNull;
+  return pick == null ? null : person.numbers.where((n) => pick.numbers.contains(n.international)).firstOrNull;
 }
 
 /// What the finder found.

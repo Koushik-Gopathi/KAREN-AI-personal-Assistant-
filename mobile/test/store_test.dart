@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:anvi/chats.dart';
 import 'package:anvi/message_tools.dart';
+import 'package:anvi/people.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/store.dart';
 import 'package:anvi/triage.dart';
@@ -25,6 +26,7 @@ void main() {
   });
   void empty() => store
     ..memories.clear()
+    ..knownPeople.clear()
     ..protocols.clear()
     ..planner = Planner()
     ..triage = TriageState()
@@ -214,6 +216,24 @@ void main() {
     (now['settings'] as Map).remove('credit_finished_said'); // new since 1.2.3
     expect(now, saved123());
     expect(dir.listSync().map((f) => f.path), everyElement(isNot(contains('damaged'))));
+  });
+
+  test('whom the user means by a name is still known after a restart, and a bad entry harms nothing', () async {
+    await store.load();
+    final nandan = SavedContact('Nandan Sai', const [SavedNumber('98765 43210'), SavedNumber('9123456789')]);
+    store
+      ..knows('Nandan', nandan)
+      ..knows('Nandan Sai', nandan.withOnly(nandan.numbers.last));
+    await store.settled;
+    await restart();
+    expect(store.knownPeople.map((k) => '${k.called} ${k.name} ${k.numbers} ${k.picked}'),
+        ['Nandan Nandan Sai [919876543210, 919123456789] false', 'Nandan Sai Nandan Sai [919123456789] true']);
+
+    final saved = jsonDecode(state().readAsStringSync()) as Map;
+    (saved['known_people'] as List).insert(0, {'called': 'Amma'});
+    state().writeAsStringSync(jsonEncode(saved));
+    await restart();
+    expect(store.knownPeople, hasLength(2));
   });
 
   test('one bad entry does not drop the others, and is not lost either', () async {

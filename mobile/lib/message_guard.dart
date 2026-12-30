@@ -34,6 +34,9 @@ typedef Person = ({String number, String name});
 /// The tool that only tells a number: a yes to its question also counts for the message or call that comes of it.
 const lookUpTool = 'find_contact';
 
+/// The tool that notes what the user calls someone; it opens nothing.
+const whoIsTool = 'who_is';
+
 /// A message that Karen was told to read out.
 class _Waiting {
   final Person to;
@@ -53,7 +56,8 @@ class _WhoIsIt {
   final bool own; // the words are the user's
   final int turn;
   final String request; // what the user asked for
-  _WhoIsIt(this.people, this.others, this.called, this.tool, this.message, this.own, this.turn, this.request);
+  final String nick; // for [whoIsTool], what the user calls the person: "Amma" in "Amma is Lakshmi"
+  _WhoIsIt(this.people, this.others, this.called, this.tool, this.message, this.own, this.turn, this.request, this.nick);
 }
 
 /// The person the user said yes to, or picked, with the words that were kept meanwhile.
@@ -75,6 +79,10 @@ enum _Answer { no, yes, yesAndMore }
 class MessageGuard {
   /// The time; tests set their own.
   static DateTime Function() now = DateTime.now;
+
+  /// Told what the user calls someone, when they have said yes to that person or picked them.
+  final void Function(String called, SavedContact person)? learned;
+  MessageGuard({this.learned});
 
   _Waiting? _waiting; // the one message that was given to Karen to read out
   (int, Map<String, dynamic>)? _held; // what the Brain was told this turn
@@ -157,7 +165,7 @@ class MessageGuard {
     // "call him" is no answer about a message, but something else to do
     final other = switch (asked.tool) {
       'call_number' => words.any(_toWrite.contains),
-      lookUpTool => words.isNotEmpty && (_toCall.contains(words.first) || _toWrite.contains(words.first)) && !words.contains('it'),
+      lookUpTool || whoIsTool => words.isNotEmpty && (_toCall.contains(words.first) || _toWrite.contains(words.first)) && !words.contains('it'),
       _ => words.any(_toCall.contains),
     };
     final meant = other ? null : whoIsMeant(said, asked.people, karenSaid, message: asked.message);
@@ -170,7 +178,7 @@ class MessageGuard {
       case SomeoneCalled(:final name, :final more):
         final found = await find(name);
         if (found case Exactly(:final person) when !asked.people.any(person.isSameAs)) {
-          return _settle(person, asked, turn, more: more);
+          return _settle(person, asked, turn, more: more, instead: true);
         }
         bool turnedDown(SavedContact c) => only != null && only.isSameAs(c) && !fitsName(name, c.name);
         final (best, less) = switch (found) {
@@ -194,9 +202,18 @@ class MessageGuard {
     return null;
   }
 
-  String _settle(SavedContact person, _WhoIsIt asked, int turn, {required String more}) {
+  String _settle(SavedContact person, _WhoIsIt asked, int turn, {required String more, bool instead = false}) {
+    // after "no, Ramesh Babu" the name they said first may have been heard wrongly
+    final heard = instead && findPerson(asked.called, [person]) is Nobody ? null : heardAs(asked.called, asked.request);
+    if (heard != null) learned?.call(heard, person);
+    if (person.name != person.savedName) learned?.call(person.savedName, person);
     _settled = _Settled(person, asked.tool, asked.message, asked.own, more, turn, turn);
     _who = null;
+    if (asked.nick.isNotEmpty) {
+      learned?.call(asked.nick, person);
+      return 'The user has said who they mean, and it is remembered now: "${asked.nick}" is "${person.name}". Say so in a few words, '
+          'and go on with anything else they asked for ("${asked.request}").';
+    }
     final message = asked.tool != lookUpTool && asked.tool != 'call_number';
     return 'The user has said who they mean: "${person.name}". Go on now with what they asked for ("${asked.request}"): call '
         '${asked.tool} for "${person.name}"${!message ? '' : asked.message.isEmpty ? ', with their words if they gave them' : ' with confirmed '
@@ -210,7 +227,7 @@ class MessageGuard {
     _askedAnew = turn;
     // their new words are among what they said, and the Brain gives them after the yes
     final result = _ask(people, others, called ?? asked.called, asked.tool, turn, said, _otherWords(more, asked.message) ? '' : asked.message, asked.own,
-        foundInstead: called != null, nobodyElse: true);
+        foundInstead: called != null, nobodyElse: true, nick: asked.nick);
     return 'The user means someone else. Nothing was opened, and no tool is needed now. ${result['will_do']}';
   }
 
@@ -253,19 +270,21 @@ class MessageGuard {
   /// of several. [called] is what the user called them, '' when they gave no name, and [others] fit less well.
   Map<String, dynamic> askWho(List<SavedContact> people,
       {List<SavedContact> others = const [], required String called, required String tool, required int turn, required String said,
-      required String karenSaid, String message = '', String saying = ''}) {
+      required String karenSaid, String message = '', String saying = '', String nick = ''}) {
     if (_held case (final t, final told) when t == turn) return told;
     final (keep, own) = _worthKeeping(message.trim(), turn, said, karenSaid, saying);
-    return _ask(people, others, called, tool, turn, said, keep, own);
+    return _ask(people, others, called, tool, turn, said, keep, own, nick: nick);
   }
 
   /// Nobody is called [called]. She asks for another name, and the [message] is kept for it.
   void askedForName(
       {required String called, required String tool, required int turn, required String said, required String karenSaid,
-      String message = '', String saying = ''}) {
+      String message = '', String saying = '', String nick = ''}) {
     if (_held?.$1 == turn) return;
+    _forgetOld();
+    _at = now(); // or the question counts as an old one
     final (keep, own) = _worthKeeping(message.trim(), turn, said, karenSaid, saying);
-    _who = _WhoIsIt(const [], const [], called, tool, keep, own, turn, allSaid(turn, said).replaceAll('\n', '; '));
+    _who = _WhoIsIt(const [], const [], called, tool, keep, own, turn, allSaid(turn, said).replaceAll('\n', '; '), nick);
   }
 
   /// The words to keep while she asks who they are for, and whether they are the user's own: those the Brain gave, if they
@@ -285,10 +304,10 @@ class MessageGuard {
       message.isEmpty || _isRequest(message, said) || isQuestionToUser(message) || _isHerReply(message, karenSaid) || _isHerReply(message, saying);
 
   Map<String, dynamic> _ask(List<SavedContact> people, List<SavedContact> others, String called, String tool, int turn, String said,
-      String message, bool own, {bool foundInstead = true, bool nobodyElse = false}) {
+      String message, bool own, {bool foundInstead = true, bool nobodyElse = false, String nick = ''}) {
     final forMessage = mayMessage(turn, said), all = allSaid(turn, said);
     final shown = _toldApart(people.take(shownAtOnce).toList(), tool);
-    _who = _WhoIsIt(shown, [...people.skip(shownAtOnce), ...others], called, tool, message, own, turn, all.replaceAll('\n', '; '));
+    _who = _WhoIsIt(shown, [...people.skip(shownAtOnce), ...others], called, tool, message, own, turn, all.replaceAll('\n', '; '), nick);
     _waiting = null;
     _asked = null;
     final names = [for (final c in shown) c.name];
@@ -311,7 +330,7 @@ class MessageGuard {
       'will_do': 'Ask the user only this, in their language${names.isEmpty ? '' : ', with the full name${names.length > 1 ? 's in this order' : ''}'}'
           '${message.isEmpty || names.isEmpty ? '' : ' and the message word for word'}, and stop: $question',
       if (names.isNotEmpty)
-        'after_a_yes': 'call this tool again for ${names.length == 1 ? names.single : 'the one they mean'} with confirmed true'
+        'after_a_yes': nick.isNotEmpty ? 'it is remembered' : 'call this tool again for ${names.length == 1 ? names.single : 'the one they mean'} with confirmed true'
             '${message.isEmpty ? '' : ' and no message'}',
     });
     _forMessage = forMessage;
