@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'brain_tools.dart';
 import 'chat_tools.dart';
+import 'city.dart';
 import 'config.dart';
 import 'diag.dart';
 import 'message_guard.dart';
@@ -170,7 +171,9 @@ class Tools {
 
   /// The phone's contacts, or null when Karen may not see them; with [ask] she asks for that. Tests swap in a fake.
   static Future<List<SavedContact>?> Function({bool ask}) contacts = PhoneSkills.contacts;
-  Tools(this.cfg, this.client);
+  Tools(this.cfg, this.client, {this.now = DateTime.now});
+
+  final DateTime Function() now;
 
   /// [saying] is what Karen has said so far in this turn.
   Future<Map<String, dynamic>> run(String name, Map<String, dynamic> args, String userText, int turn,
@@ -652,18 +655,34 @@ class Tools {
   }
 
   // --- weather --------------------------------------------------------------
-  Map<String, dynamic>? _home;
+  Future<void>? _guessing; // a guess that hasn't come back yet
+  DateTime? _guessFailed;
 
-  Future<Map<String, dynamic>?> homeLocation() async {
-    if (_home != null) return _home;
+  /// Guesses the city again when it is a day old and the user never said one. Nobody has to wait for it: the last
+  /// known one stays until a new one is there. After a failure it rests for an hour.
+  Future<void> refreshCity() {
+    bool within(Duration time, DateTime? since) => since != null && now().difference(since).abs() < time;
+    final city = Store.instance.city;
+    if (city != null && (city.said || within(const Duration(days: 1), city.at))) return Future.value();
+    if (within(const Duration(hours: 1), _guessFailed)) return Future.value();
+    return _guessing ??= _guessCity().whenComplete(() => _guessing = null);
+  }
+
+  Future<void> _guessCity() async {
+    final store = Store.instance;
     try {
       final r = await client.get(Uri.parse('https://ipwho.is/')).timeout(const Duration(seconds: 8));
       final d = jsonDecode(r.body);
-      if (d['success'] == true) {
-        _home = {'name': '${d['city']}, ${d['country']}', 'lat': d['latitude'], 'lon': d['longitude']};
-      }
-    } catch (_) {}
-    return _home;
+      if (d['success'] != true) throw const FormatException('no city');
+      final guess = City('${d['city'] as String}, ${d['country']}',
+          lat: (d['latitude'] as num).toDouble(), lon: (d['longitude'] as num).toDouble(), at: now());
+      _guessFailed = null;
+      if (store.city?.said ?? false) return; // the user said it meanwhile
+      store.city = guess;
+      await store.save();
+    } catch (_) {
+      _guessFailed = now();
+    }
   }
 
   Future<Map<String, dynamic>?> _geocode(String place) async {
@@ -687,8 +706,15 @@ class Tools {
     95: 'thunderstorm', 96: 'thunderstorm with hail', 99: 'severe thunderstorm with hail',
   };
 
+  /// Where the user is, for the weather. Only this waits for a guess, and only while no city is known at all.
+  Future<Map<String, dynamic>?> _here() async {
+    if (Store.instance.city == null) await refreshCity();
+    final city = Store.instance.city;
+    return city == null ? null : {'name': city.name, 'lat': city.lat, 'lon': city.lon};
+  }
+
   Future<Map<String, dynamic>> getWeather(String location) async {
-    final loc = location.isEmpty ? await homeLocation() : await _geocode(location);
+    final loc = location.isEmpty ? await _here() : await _geocode(location);
     if (loc == null) return {'error': location.isEmpty ? 'location unknown; ask for a city' : "can't find $location"};
     final r = await client.get(Uri.https('api.open-meteo.com', '/v1/forecast', {
       'latitude': '${loc['lat']}',
