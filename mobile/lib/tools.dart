@@ -129,7 +129,8 @@ class _Person {
   final SavedContact? contact;
   final bool sure; // the user named them, or said yes to them
   final String called; // what the user called them, '' when they gave no name
-  _Person(this.name, this._number, this.contact, {required this.sure, required this.called});
+  final List<SavedContact> others; // who else it may be
+  _Person(this.name, this._number, this.contact, {required this.sure, required this.called, this.others = const []});
 
   /// With the country code, as WhatsApp needs it.
   String get number => _number?.international ?? '';
@@ -141,7 +142,6 @@ class Tools {
   final http.Client client;
   late final PcBridge pc = PcBridge(cfg);
   final _guard = MessageGuard();
-  SavedContact? _inQuestion; // whom Karen last asked about: "Is that the right one?"
 
   /// Whether what the user says in [turn] may answer Karen's question about a message.
   bool expectingWords(int turn) => _guard.expecting(turn);
@@ -149,8 +149,9 @@ class Tools {
   /// A new Chat has begun: Karen's questions from the one before are dropped.
   void startOver() => _guard.startOver();
 
-  /// What the Brain should do now if the user just said yes to the person Karen asked about.
-  String? goOn(int turn, String said, String lastReply) => _guard.goOn(turn, said, lastReply);
+  /// What the Brain should do now if the user just answered Karen's question about the person: go on with the one they
+  /// mean, or ask about the next.
+  Future<String?> goOn(int turn, String said, String lastReply) => _guard.answer(turn, said, lastReply, () => contacts(ask: false));
 
   /// The phone's contacts, or null when Karen may not see them; with [ask] she asks for that. Tests swap in a fake.
   static Future<List<SavedContact>?> Function({bool ask}) contacts = PhoneSkills.contacts;
@@ -186,14 +187,14 @@ class Tools {
             if (offer != null) return offer;
             if (!_guard.mayMessage(turn, userText)) return MessageGuard.nobodyAsked;
           }
-          final found = await _find(name, who, turn, userText, lastReply);
+          final found = await _find(name, who, turn, userText, lastReply, message: message ? arg('message') : '', saying: saying);
           final person = found.person;
           if (person == null) return found.told!;
           final to = (number: person.number, name: person.name);
           var words = '';
           if (message) {
             final answer = _guard.check(
-                to: to, sure: person.sure, called: person.called, tool: name,
+                to: to, person: person.contact, others: person.others, sure: person.sure, called: person.called, tool: name,
                 message: arg('message'), confirmed: flag('confirmed'), empty: flag('no_message'),
                 turn: turn, said: userText, karenSaid: lastReply, saying: saying);
             switch (answer) {
@@ -202,8 +203,9 @@ class Tools {
               case OpenChat(message: final typed):
                 words = typed;
             }
-          } else if (!person.sure && person.name.isNotEmpty) {
-            return _guard.askWho(to, called: person.called, tool: name, turn: turn, said: userText);
+          } else if (person.contact case final contact? when !person.sure) {
+            return _guard.askWho([contact],
+                others: person.others, called: person.called, tool: name, turn: turn, said: userText, karenSaid: lastReply);
           }
           if (name == lookUpTool) {
             return {
@@ -286,42 +288,46 @@ class Tools {
     };
   }
 
-  /// Who the user means by [who], for [tool]; or what to tell the Brain when that isn't clear.
-  Future<({_Person? person, Map<String, dynamic>? told})> _find(
-      String tool, String who, int turn, String userText, String lastReply) async {
-    ({_Person? person, Map<String, dynamic>? told}) tell(Map<String, dynamic> result, [List<String> names = const []]) {
-      _guard.notYet(turn, userText, names);
-      return (person: null, told: result);
+  /// Who the user means by [who], for [tool]; or what to tell the Brain when that isn't clear. The [message] for them is
+  /// kept while Karen asks.
+  Future<({_Person? person, Map<String, dynamic>? told})> _find(String tool, String who, int turn, String userText, String lastReply,
+      {required String message, required String saying}) async {
+    ({_Person? person, Map<String, dynamic>? told}) tell(Map<String, dynamic> result) {
+      _guard.notYet(turn, userText);
+      return (person: null, told: _guard.askedAnew(turn) ?? result);
     }
 
+    ({_Person? person, Map<String, dynamic>? told}) ask(List<SavedContact> people, List<SavedContact> others, String called) => (
+          person: null,
+          told: _guard.askWho(people, others: others, called: called, tool: tool, turn: turn, said: userText, karenSaid: lastReply,
+              message: message, saying: saying)
+        );
+
     final all = _guard.allSaid(turn, userText);
-    if (who.trim().isEmpty) return tell({'ask_user': 'Nothing was opened. Ask the user who they mean, and stop there.'});
+    final settled = _guard.settled(who, tool: tool, turn: turn, said: userText, karenSaid: lastReply);
+    if (who.trim().isEmpty && settled == null) {
+      return tell({'ask_user': 'Nothing was opened. Ask the user who they mean, and stop there.'});
+    }
 
     SavedContact contact;
-    var sure = true, called = who.trim();
+    var sure = true, called = who.trim(), others = const <SavedContact>[];
     SavedNumber? number; // the only one that can be meant
-    // "Kiran (mobile ending 3210)", if that is what she read out
-    final offered = _guard.offered(turn);
-    final pick = RegExp(r'\s*\(?(?:\w+ )?ending (?:in )?(\d{3,4})\)?').firstMatch(called);
-    if (pick != null) called = called.replaceFirst(pick.group(0)!, '').trim();
-    final ending = offered.contains(called) ? pick?.group(1) : null;
     if (RegExp(tool == 'call_number' ? r'^[\d\s()+-]{3,}$' : r'^[\d\s()+-]{6,}$').hasMatch(who)) {
       final digits = who.replaceAll(RegExp(r'\D'), '');
       final given = all.replaceAll(RegExp(r'[\s()+-]'), '').contains(digits);
       number = SavedNumber(who);
       final owner = digits.length < 6 || (given && tool != lookUpTool)
           ? null
-          : (await contacts(ask: false))?.where((c) => c.has(who)).firstOrNull;
+          : settled ?? (await contacts(ask: false))?.where((c) => c.has(who)).firstOrNull;
       if (owner == null) {
         return (person: _Person('', number, null, sure: given, called: ''), told: null);
       }
       // the Brain chose this person, by a number the user didn't say
       contact = owner;
-      sure = given || saidWholeName(owner.name, all);
+      sure = given || settled != null || saidWholeName(owner.name, all);
       called = partSaid(owner.name, all);
-    } else if (_inQuestion case final asked? when findPerson(called, [asked]) is! Nobody &&
-        _guard.settled((number: '', name: asked.name), tool: tool, turn: turn, said: userText, karenSaid: lastReply)) {
-      contact = asked; // the user's yes was for exactly this one
+    } else if (settled != null) {
+      contact = settled;
     } else {
       final everyone = await contacts();
       if (everyone == null) {
@@ -331,20 +337,21 @@ class Tools {
               'never that nobody was found. They can allow Contacts in your Settings.',
         });
       }
-      final reachable = [for (final c in everyone) if (c.numbers.isNotEmpty) c];
-      var found = findPerson(called, reachable);
-      if (found case Exactly(:final person) when !saidWholeName(person.name, all)) {
-        // the full name is the Brain's, not the user's
-        final chosen = offered.contains(person.name);
-        final part = chosen ? '' : partSaid(called, all);
-        if (!(chosen && saidWholeName(person.name, all, anywhere: true))) {
+      final notThem = _guard.notThem(turn); // the user has just said no to them
+      final reachable = [for (final c in everyone) if (c.numbers.isNotEmpty && !notThem.any(c.isSameAs)) c];
+      Found found;
+      if (_guard.offered(called, turn) case final one?) {
+        // one of those she read out, but the user's answer didn't clearly say so
+        found = Close(one);
+        called = '';
+      } else {
+        found = findPerson(called, reachable);
+        if (found case Exactly(:final person) when !saidWholeName(person.name, all)) {
+          // the full name is the Brain's, not the user's
+          final part = partSaid(called, all);
           found = part.isEmpty ? Close(person) : findPerson(part, reachable);
           called = part;
         }
-      }
-      if (found case Several(:final people) when ending != null) {
-        final one = [for (final p in people) for (final n in p.numbers) if (n.spoken.endsWith(ending)) (p, n)];
-        if (one.length == 1) found = Close(SavedContact('${one.single.$1.name} (${one.single.$2.spoken})', [one.single.$2]));
       }
       Diag.personSearch = '${reachable.length} contacts with a number, ${switch (found) {
         Exactly() => 'full name found',
@@ -355,29 +362,27 @@ class Tools {
       switch (found) {
         case Exactly(:final person):
           contact = person;
-        case Close(:final person):
+        case Close(:final person, others: final less):
           contact = person;
+          others = less;
           sure = false;
-        case Several(:final people):
-          return tell(_which(people), [for (final p in people.take(3)) p.name]);
+        case Several(:final people, others: final less):
+          return ask(people, less, called);
         case Nobody():
-          final without = findPerson(called, everyone);
+          final without = findPerson(called, [for (final c in everyone) if (c.numbers.isEmpty) c]);
+          _guard.askedForName(called: called, tool: tool, turn: turn, said: userText, karenSaid: lastReply, message: message, saying: saying);
           return tell({
             'error': switch (without) {
               Exactly(:final person) || Close(:final person) => '${person.name} is in the contacts, but without a phone number',
+              _ when notThem.isNotEmpty => "nobody else in the contacts has a name like '$called'",
               _ => "nobody in the contacts has a name like '$called'",
             },
             'instruction': 'Nothing was opened. Say so, and ask for another name.',
           });
       }
     }
-    if (ending != null) number ??= contact.numbers.where((n) => n.spoken.endsWith(ending)).firstOrNull;
 
-    sure = sure ||
-        _guard.settled((number: number?.international ?? '', name: contact.name),
-            tool: tool, turn: turn, said: userText, karenSaid: lastReply);
-    _inQuestion = sure ? _inQuestion : contact;
-    if (tool == lookUpTool) return (person: _Person(contact.name, number, contact, sure: sure, called: called), told: null);
+    if (tool == lookUpTool) return (person: _Person(contact.name, number, contact, sure: sure, called: called, others: others), told: null);
 
     var choice = number != null ? [number] : tool == 'call_number' ? contact.forCall : contact.forMessage;
     if (choice.isEmpty) {
@@ -391,33 +396,13 @@ class Tools {
     }
     if (choice.length > 1 && sure) {
       final meant = [for (final n in choice) if (RegExp('\\b${RegExp.escape(n.label)}\\b', caseSensitive: false).hasMatch(userText)) n];
-      if (meant.length != 1) {
-        return tell({
-          'choose': [for (final n in choice) '${contact.name} (${n.spoken})'],
-          'opened': 'nothing yet',
-          'instruction': 'Ask the user which of these numbers to use, and stop there. When they have said it, call this tool again '
-              'with the name and ending exactly as written here.',
-        }, [contact.name]);
-      }
+      if (meant.length != 1) return ask([for (final n in choice) contact.withOnly(n)], const [], contact.name);
       choice = meant;
     }
-    return (person: _Person(contact.name, choice.length == 1 ? choice.single : null, contact, sure: sure, called: called), told: null);
-  }
-
-  /// Several people fit: only their names go to the Brain, at most three.
-  static Map<String, dynamic> _which(List<SavedContact> people) {
-    final shown = people.take(3).toList();
-    final names = [
-      for (final p in shown)
-        shown.where((o) => o.name.toLowerCase() == p.name.toLowerCase()).length > 1 ? '${p.name} (${p.numbers.first.spoken})' : p.name,
-    ];
-    return {
-      'choose': names,
-      if (people.length > 3) 'and_more_like_these': people.length - 3,
-      'opened': 'nothing yet',
-      'instruction': 'Ask the user which one they mean, reading out these names, and stop there. When they have said it, call this tool '
-          'again with that name exactly as written here.',
-    };
+    return (
+      person: _Person(contact.name, choice.length == 1 ? choice.single : null, contact, sure: sure, called: called, others: others),
+      told: null
+    );
   }
 
   // --- speed test (Cloudflare) ----------------------------------------------------

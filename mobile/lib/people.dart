@@ -57,6 +57,16 @@ class SavedContact {
 
   bool has(String number) => numbers.any((n) => n.international == internationalNumber(number));
 
+  /// Whether [other] is this person, perhaps read from the phone again, or with only one of the numbers.
+  bool isSameAs(SavedContact other) => numbers.isEmpty || other.numbers.isEmpty
+      ? _sameWords(name, other.name)
+      : numbers.any((n) => other.has(n.number)) && (_startsLike(name, other.name) || _startsLike(other.name, name));
+
+  /// This person with only [number], which then is in the name.
+  SavedContact withOnly(SavedNumber number) => SavedContact('$name (${number.spoken})', [number]);
+
+  static bool _startsLike(String a, String b) => _Word.joined(_words(a)).letters.startsWith(_Word.joined(_words(b)).letters);
+
   /// The numbers that may be meant for a call: the default one, or else all of them.
   List<SavedNumber> get forCall => _default(numbers);
 
@@ -85,13 +95,15 @@ class Exactly extends Found {
 /// One person, by a part of the name or its sound: Karen asks if that is the right one.
 class Close extends Found {
   final SavedContact person;
-  Close(this.person);
+  final List<SavedContact> others; // who fits less well: "no, the other one" gives the first of them
+  Close(this.person, [this.others = const []]);
 }
 
-/// Several people, the best first: Karen asks which.
+/// Several people who fit as well as each other, the best first: Karen asks which.
 class Several extends Found {
   final List<SavedContact> people;
-  Several(this.people);
+  final List<SavedContact> others;
+  Several(this.people, [this.others = const []]);
 }
 
 class Nobody extends Found {}
@@ -123,13 +135,13 @@ Found findPerson(String called, List<SavedContact> contacts) {
     (name) => _each(_nameOnly(name), said, (n, s) => n.soundsLike(s)), // saved with less than was said
     (name) => said.first.letters.length > 2 && said.first.soundsLike(name.first), // the right first name at least
   ];
-  for (final fits in ways) {
+  for (final (i, fits) in ways.indexed) {
     final found = where(fits);
-    if (found.length == 1) return Close(found.single);
-    if (found.isNotEmpty) {
-      bool first(SavedContact c) => said.first.isNear(_words(c.name).first);
-      return Several([...found.where(first), ...found.where((c) => !first(c))]);
-    }
+    if (found.isEmpty) continue;
+    final others = _onePerNumber([...found, for (final less in ways.skip(i + 1)) ...where(less)]).skip(found.length).toList();
+    if (found.length == 1) return Close(found.single, others);
+    bool first(SavedContact c) => said.first.isNear(_words(c.name).first);
+    return Several([...found.where(first), ...found.where((c) => !first(c))], others);
   }
   final stem = said.last.withoutEnding;
   return stem == null ? Nobody() : findPerson([...said.take(said.length - 1), stem].map((w) => w.raw).join(' '), contacts);
@@ -174,6 +186,145 @@ bool nameWasRead(String name, String said) {
   return words.isNotEmpty &&
       words.where((n) => theirs.any((s) => s.isNear(n) || (s.withoutEnding?.isNear(n) ?? false))).length / words.length > 0.6;
 }
+
+/// Whether [called] is this [name] or a part of it, by its sound: nothing in it belongs to someone else.
+bool fitsName(String called, String name) {
+  final said = _nameOnly(_words(called));
+  return said.isNotEmpty && _each(said, _words(name), (s, n) => s.isNear(n) || (s.withoutEnding?.isNear(n) ?? false));
+}
+
+/// What the user's answer to "Which one?" or "Is that the right one?" says about the person.
+sealed class WhoAnswer {
+  final String more; // what else they said, like the words to send: "tell him I'm late"
+  const WhoAnswer(this.more);
+}
+
+/// One of those she read out.
+class ThisOne extends WhoAnswer {
+  final SavedContact person;
+  const ThisOne(this.person, super.more);
+}
+
+/// None of those: "no, the other one".
+class AnotherOne extends WhoAnswer {
+  const AnotherOne(super.more);
+}
+
+/// "No, Nandan Kumar". It may also be about something else: only the contacts can tell.
+class SomeoneCalled extends WhoAnswer {
+  final String name;
+  const SomeoneCalled(this.name, super.more);
+}
+
+/// Reads the user's answer to a question about [choices], which Karen asked in [karenSaid]; null when it doesn't say who.
+WhoAnswer? whoIsMeant(String said, List<SavedContact> choices, String karenSaid) {
+  if (_justASecond.hasMatch(said)) return null;
+  var words = [for (final part in said.split(RegExp(r'[,.;!?।]|\bbut\b', caseSensitive: false))) ..._withoutRejected(_words(part))];
+  // "send it to the second one"
+  if (words.isNotEmpty && _asking.contains(words.first.raw)) {
+    final to = words.indexWhere((w) => w.raw == 'to');
+    words = words.sublist(to < 0 ? 1 : to + 1);
+  }
+  // "the second one, tell him I'm late"
+  final then = words.indexWhere((w) => _asking.contains(w.raw), 1);
+  final more = then < 0 ? '' : said.substring(max(0, said.toLowerCase().lastIndexOf(words[then].raw)));
+  if (then > 0) words = words.sublist(0, then);
+
+  bool isOne(int i) => words[i].raw == 'one' && (words.length == 1 || (i > 0 && const {'number', 'option'}.contains(words[i - 1].raw)));
+  final places = <int>{}, name = <_Word>[];
+  var other = false;
+  for (final (i, w) in words.indexed) {
+    if (isOne(i)) {
+      places.add(0);
+    } else if (_places.indexWhere((p) => p.hasMatch(w.raw)) case final place when place >= 0) {
+      places.add(place);
+    } else if (_other.hasMatch(w.raw)) {
+      other = true;
+    } else if (!_aroundAnswer.contains(w.raw)) {
+      name.add(w);
+    }
+  }
+  if (name.isEmpty) {
+    if (choices.length > 1 && places.length == 1) {
+      final read = _asRead(choices, karenSaid);
+      final place = places.single == _last ? choices.length - 1 : places.single;
+      return read == null || place >= read.length ? null : ThisOne(read[place], more);
+    }
+    // with one person asked about, "the second one" is the next; "दूसरा" is also "the other one"
+    return other || (choices.length == 1 && places.length == 1 && places.single == 1) ? AnotherOne(more) : null;
+  }
+  final whole = _Word.joined(name);
+  final exact = [for (final c in choices) if (whole.isSameAs(_Word.joined(_words(c.name)))) c];
+  final fits = exact.length == 1 ? exact : [for (final c in choices) if (_each(name, _words(c.name), _isMeantBy)) c];
+  if (choices.length > 1 && fits.length == 1) return ThisOne(fits.single, more);
+  if (other && fits.length == choices.length) return AnotherOne(more); // "the other Nandan"
+  return name.length > 4 ? null : SomeoneCalled([for (final w in name) w.raw[0].toUpperCase() + w.raw.substring(1)].join(' '), more);
+}
+
+bool _isMeantBy(_Word said, _Word name) => said.soundsLike(name) || (said.withoutEnding?.soundsLike(name) ?? false);
+
+/// [words] without a person they turn down: "not Sai", or "సాయి కాదు".
+List<_Word> _withoutRejected(List<_Word> words) {
+  final after = words.lastIndexWhere((w) => _notHim.contains(w.raw));
+  words = words.sublist(after + 1);
+  final not = words.indexWhere((w) => _not.contains(w.raw));
+  return not < 0 ? words : words.sublist(0, not);
+}
+
+/// [choices] in the order in which she read them out in [karenSaid]; null when one is missing there.
+List<SavedContact>? _asRead(List<SavedContact> choices, String karenSaid) {
+  final read = _words(karenSaid);
+  bool same(_Word name, _Word said) => name.isNear(said) || (said.withoutEnding?.isNear(name) ?? false);
+  final at = <SavedContact, int>{};
+  final names = {for (final c in choices) c: _words(c.name)};
+  final longestFirst = [...choices]..sort((a, b) => names[b]!.length - names[a]!.length);
+  for (var i = 0; i < read.length; i++) {
+    for (final c in longestFirst) {
+      final name = names[c]!;
+      if (at.containsKey(c) || i + name.length > read.length) continue;
+      if (![for (final (j, n) in name.indexed) same(n, read[i + j])].contains(false)) {
+        at[c] = i;
+        i += name.length - 1;
+        break;
+      }
+    }
+  }
+  for (final c in choices) {
+    // "Nandan Sai, Kumar or Rao?": by the word that only this one has
+    final own = names[c]!.where((n) => !choices.any((o) => o != c && names[o]!.any((w) => same(n, w))));
+    if (!at.containsKey(c)) at[c] = read.indexWhere((s) => own.any((n) => same(n, s)));
+    if (at[c]! < 0) return null;
+  }
+  return at.values.toSet().length < choices.length ? null : (choices.toList()..sort((a, b) => at[a]! - at[b]!));
+}
+
+final _justASecond = RegExp(r'\b(?:one|a|just|few) (?:sec|second|minute|moment)s?\b', caseSensitive: false);
+
+/// The words for the first, the second, the third and the last, whatever Telugu and Hindi join to them.
+final _places = [
+  RegExp(r'^(?:1|1st|first|modat\w*|మొద\S*|pehl\w*|पहल\S*)$'),
+  RegExp(r'^(?:2|2nd|second|two|rendo\w*|rendava|రెండ\S*|dusr\w*|doosr\w*|दूसर\S*)$'),
+  RegExp(r'^(?:3|3rd|third|three|mudo\w*|moodo\w*|mudava|మూడ\S*|tisr\w*|teesr\w*|तीसर\S*)$'),
+  RegExp(r'^(?:last|chivari\w*|చివర\S*|aakhri|akhri|आखिर\S*|आख़िर\S*)$'),
+];
+const _last = 3;
+final _other = RegExp(r'^(?:other|others|another|else|next|different|none|neither|someone|somebody|inko\w*|vere\w*|ఇంకొ\S*|ఇంకో\S*|వేరే\S*|మరొ\S*|aur|agla|agle|और|अगल\S*)$');
+const _not = {'not', 'isn', 'wasn', 'never'};
+const _notHim = {'కాదు', 'kaadu', 'kadu', 'नहीं', 'नही', 'nahi', 'nahin'}; // these follow the name
+const _asking = {
+  'send', 'tell', 'message', 'text', 'whatsapp', 'call', 'write', 'ask', 'cheppu', 'pampu', 'bolo', 'bhejo', 'చెప్పు', 'పంపు',
+  'बोलो', 'भेजो', 'लिखो',
+};
+
+/// What may stand around a place or a name in an answer.
+const _aroundAnswer = {
+  'the', 'a', 'one', 'ones', 'it', 'is', 's', 'that', 'this', 'to', 'for', 'of', 'them', 'these', 'him', 'her', 'he', 'she', 'i', 'mean',
+  'meant', 'said', 'say', 'want', 'wanted', 'think', 'please', 'karen', 'person', 'guy', 'number', 'option', 'contact', 'my', 'name', 'named',
+  'called', 'ending', 'with', 'in', 'instead', 'no', 'nope', 'yes', 'yeah', 'yep', 'ok', 'okay', 'sure', 'sorry', 'oh', 'uh', 'um', 'hmm',
+  'actually', 'well', 'avunu', 'haan', 'ji', 'ki', 'ko', 'vadu', 'vadiki', 'aayana', 'aame', 'hai', 'wala', 'wale', 'wali', 'koi', 'అవును', 'కి', 'వాడు',
+  'వాడికి', 'వాళ్ళు', 'వాళ్ళకి', 'ఆయన', 'ఆయనకి', 'ఆమె', 'ఆమెకి', 'అతను', 'అతనికి', 'ఒకరు', 'వద్దు', 'हाँ', 'हां', 'जी', 'है', 'को', 'वाला', 'वाले',
+  'वाली', 'कोई', 'मत',
+};
 
 /// One contact for each person: the same number saved twice is one.
 List<SavedContact> _onePerNumber(List<SavedContact> found) {
