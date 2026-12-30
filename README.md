@@ -73,7 +73,7 @@ While a task runs, the steps she takes appear above the reply (✓ done, ? waiti
 | "Look at my screen and explain this error", "read the bill in Downloads/bill.jpg" | Looks at the screen or an image with a vision model (`qwen/qwen3.8-27b` on Groq) |
 | On the phone: "look at this and tell me the amount", "read this notice" | Opens the camera, you take the photo, she reads it |
 | "Remember my bike service is on Friday", "what do you remember?", "good morning" | Long-term memory; daily briefing with weather, news and reminders |
-| On the phone: "WhatsApp Rahul I'm running late", "call Amma", "set an alarm for 6:30", "navigate to Charminar" | Finds the contact, prepares the message (you tap send), sets alarms/timers, opens Maps |
+| On the phone: "WhatsApp Rahul I'm running late", "call Amma", "set an alarm for 6:30", "navigate to Charminar" | Finds the contact, also by first name or a similar sound (she asks "is that the right one?" first), prepares the message (you tap send), sets alarms/timers, opens Maps |
 | On the phone: "open Instagram", "read my WhatsApp notifications", "turn on the flashlight", "volume 40", "battery?", "open Bluetooth settings" | Phone apps, notifications, flashlight, volume, battery, settings pages |
 | On the phone: "what's on my calendar this week?", "add a meeting tomorrow at 4" | Reads and adds calendar events |
 | Share → Karen from any app | Summarises shared text or links; PDFs/Word files are read through the laptop |

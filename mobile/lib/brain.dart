@@ -328,6 +328,7 @@ class Brain {
     final me = _openTurn = _TurnState(turn, chat.private);
     _usePc = false;
     _groups = {...groupsFor(userText, chat.turns, (t) => _used[t] ?? const {})};
+    if (chat.turns.isEmpty) tools.startOver();
     _noWeb = onlyAboutHerBrain(userText) && !tools.expectingWords(_turn);
     if (tools.expectingWords(_turn)) _groups.add(ToolGroup.people);
     if (_groups.contains(ToolGroup.laptop) || (_lastTurnUsedPc && _shortReply.hasMatch(userText))) await _addLaptop();
@@ -359,6 +360,7 @@ class Brain {
             'carry out every step.',
       });
     }
+    if (tools.goOn(_turn, userText, lastReply) case final agreed?) convo.add({'role': 'system', 'content': agreed});
     // A greeting asks for nothing: with no tools, it can't restart an earlier request from this Chat.
     final onlyGreeting = isBareGreeting(userText, Store.instance.wakeWord) && !tools.expectingWords(_turn);
     if (onlyGreeting) {

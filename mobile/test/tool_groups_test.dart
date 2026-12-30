@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:anvi/brain.dart';
 import 'package:anvi/chats.dart';
 import 'package:anvi/diag.dart';
+import 'package:anvi/people.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/planner_tools.dart';
 import 'package:anvi/screen.dart';
@@ -641,9 +642,9 @@ void main() {
     });
 
     test('the words for a message Karen asked for, whatever they are', () async {
-      final realContacts = Tools.findContact;
-      addTearDown(() => Tools.findContact = realContacts);
-      Tools.findContact = (_) async => {'contacts': [{'name': 'Arjun', 'numbers': ['9000000001']}]};
+      final realContacts = Tools.contacts;
+      addTearDown(() => Tools.contacts = realContacts);
+      Tools.contacts = ({ask = true}) async => [SavedContact('Arjun', const [SavedNumber('9000000001')])];
       ai.script.addAll([Say.tool('whatsapp_message', {'number': 'Arjun'}), const Say('Tell me the words.')]);
       await say(karen, 'message Arjun');
       await say(karen, 'why is the mango sweet');

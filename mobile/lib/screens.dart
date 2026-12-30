@@ -665,6 +665,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
         _row('Language', '${Store.languages[store.language]}${store.language != 'english' && anvi.cfg.sarvamKey.isEmpty ? ' · phone voice (no Sarvam key)' : ''}'),
         _row('Background listening', store.backgroundListening ? (_background ? 'on, running' : 'on, but NOT running — reopen the app') : 'off',
             bad: store.backgroundListening && !_background),
+        _row('Last person search', Diag.personSearch.isEmpty ? 'none yet' : Diag.personSearch),
         _row('Last error', Diag.lastError.isEmpty ? 'none' : '${Diag.lastError} · ${Diag.ago(Diag.lastErrorAt)}',
             bad: Diag.lastError.isNotEmpty),
         const SizedBox(height: 12),
