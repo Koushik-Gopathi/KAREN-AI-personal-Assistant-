@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'dart:io' show SocketException, HandshakeException;
 
 import 'brain_routes.dart';
+import 'brain_tools.dart';
 import 'chat_tools.dart';
 import 'chats.dart';
 import 'config.dart';
@@ -18,7 +19,7 @@ import 'screen_tools.dart';
 import 'store.dart';
 import 'tool_groups.dart';
 import 'tools.dart';
-import 'triage.dart' show privatePaidRoute, rupeesPerDollar;
+import 'triage.dart' show TriageRoute, paidRoutes, privatePaidRoute, rupeesPerDollar;
 import 'voice.dart';
 
 sealed class BrainEvent {}
@@ -57,6 +58,17 @@ final _claimsDone = RegExp(
     r'sent|typed|started|stopped|turned|changed|downloaded|locked|playing|paused|called|has been|have been|is now)\b',
     caseSensitive: false);
 
+/// Whether [text] asks for several things to be done, one after another: "set an alarm for 6 and message Ravi". Only
+/// what is plain from the words. Other work shows itself when a second step is needed.
+bool _asksForSteps(String text) => _twoActions.hasMatch(text) && !_question.hasMatch(text);
+const _action = r'(?:call|phone|ring|dial|message|text|whatsapp|send|tell(?! me)|reply|open|close|play|pause|start|stop|set|turn|'
+    r'switch|put|add|save|delete|remove|create|make(?! (?:it|this|that|them)\b)|write|read|check|find|search|look up|show|'
+    r'remind|navigate|take me|mute|lock|install|run|move|copy|rename|book|schedule|note)\b';
+final _twoActions = RegExp(
+    '\\b$_action.*?(?:\\b(?:and|then|also|after that)\\b|[,.;])\\W+(?:(?:and|then|also|after that|please)\\W+)*$_action',
+    caseSensitive: false, dotAll: true);
+final _question = RegExp(r"^\W*(?:karen\W+)?(?:what|why|how|who|when|where|which|explain|is|are|does|did)\b", caseSensitive: false);
+
 /// Groq chat with tool calling, streamed. Runs on the phone; PC actions go through the PC.
 class Brain {
   final AnviConfig cfg;
@@ -69,8 +81,10 @@ class Brain {
   static const _chatRoom = 2400; // characters of the Chat that go with a question
   late final _rests = RouteRests(cfg);
 
-  /// The route that gave the last answer, once it has begun.
-  BrainRoute? answeredBy;
+  /// The Brain that gave the last answer, once it has begun.
+  Answerer? answeredBy;
+
+  final _answers = <Answerer>[]; // the finished ones since the app opened, the newest last
 
   bool _creditGone = false; // found out, and still to be said if it wasn't yet
 
@@ -90,11 +104,19 @@ class Brain {
   /// The groups of tools that go with this turn's requests. More can be added while it runs, never fewer.
   Set<ToolGroup> _groups = {ToolGroup.core};
 
+  /// The question is only about her Brain: the facts have the answer, and the web would only give a guess.
+  bool _noWeb = false;
+  static const _webSearch = 'web_search';
+
   /// The groups each turn really used or asked for, for the turns that follow it.
   final _used = Expando<Set<ToolGroup>>();
 
   List<Map<String, dynamic>> get _tools =>
-      [...toolsOf(_groups), if (_screen != null) ScreenTools.questionTool, if (_usePc) ...tools.pc.toolDefs];
+      [
+        for (final t in toolsOf(_groups)) if (!_noWeb || t['function']['name'] != _webSearch) t,
+        if (_screen != null) ScreenTools.questionTool,
+        if (_usePc) ...tools.pc.toolDefs,
+      ];
 
   void _markUsed(Turn turn, Iterable<ToolGroup> groups) {
     (_used[turn] ??= {}).addAll(groups);
@@ -306,6 +328,8 @@ class Brain {
     final me = _openTurn = _TurnState(turn, chat.private);
     _usePc = false;
     _groups = {...groupsFor(userText, chat.turns, (t) => _used[t] ?? const {})};
+    if (chat.turns.isEmpty) tools.startOver();
+    _noWeb = onlyAboutHerBrain(userText) && !tools.expectingWords(_turn);
     if (tools.expectingWords(_turn)) _groups.add(ToolGroup.people);
     if (_groups.contains(ToolGroup.laptop) || (_lastTurnUsedPc && _shortReply.hasMatch(userText))) await _addLaptop();
     final steps = <(String, String)>[];
@@ -320,7 +344,10 @@ class Brain {
     final turnStart = convo.length - 1;
     final executed = <String>{};
     var maxSteps = _maxSteps;
+    var work = _asksForSteps(userText); // with several steps, as far as is known by now
+    var rounds = 0; // of tools that did something
     void startProtocol(Map p) {
+      if ((p['steps'] as List).length > 1) work = true;
       // long protocols get the steps they need
       maxSteps = (_maxSteps + (p['steps'] as List).length * 2).clamp(_maxSteps, 32);
     }
@@ -333,6 +360,7 @@ class Brain {
             'carry out every step.',
       });
     }
+    if (tools.goOn(_turn, userText, lastReply) case final agreed?) convo.add({'role': 'system', 'content': agreed});
     // A greeting asks for nothing: with no tools, it can't restart an earlier request from this Chat.
     final onlyGreeting = isBareGreeting(userText, Store.instance.wakeWord) && !tools.expectingWords(_turn);
     if (onlyGreeting) {
@@ -356,7 +384,7 @@ class Brain {
         var content = '';
         final hold = wantsAction && !acted && !nudged;
         await for (final delta in _streamWithFallback(
-            convo, step < maxSteps - 1 && !noTools && !onlyGreeting, wantsAction || executed.isNotEmpty, me)) {
+            convo, step < maxSteps - 1 && !noTools && !onlyGreeting, work, me)) {
           if (me.cancelled) return;
           if (delta.containsKey('_wait')) {
             yield StatusUpdate('${delta['_why']}, continuing in ${delta['_wait']}s');
@@ -401,6 +429,8 @@ class Brain {
         finalText += content;
         if (fresh.isEmpty) break;
         executed.addAll(fresh.map(_key));
+        // getting tools or a list of steps is not a step
+        if (fresh.any((c) => c['name'] != MoreTools.name && c['name'] != 'run_protocol') && ++rounds > 1) work = true;
 
         convo.add({
           'role': 'assistant',
@@ -463,7 +493,9 @@ class Brain {
           final openBefore = _chats.open;
           final result = c['name'] == ScreenTools.question
               ? ScreenTools.unreadable((await screen)?.problem ?? 'off')
-              : await tools.run(c['name']!, args, userText, _turn, lastReply, saying: finalText, private: me.private);
+              : _noWeb && c['name'] == _webSearch
+                  ? {'error': 'not for this: the answer is in the facts about your Brain'}
+                  : await tools.run(c['name']!, args, userText, _turn, lastReply, saying: finalText, private: me.private);
           if (c['name'] == ChatTools.name && !identical(_chats.open, openBefore)) moved = '${args['action']}';
           if (c['name'] == 'run_protocol' && result['steps'] is List) {
             startProtocol(result);
@@ -490,7 +522,7 @@ class Brain {
         _creditSaid(true);
         // not part of the answer that is kept, or later answers would repeat it
         yield TextDelta('${finalText.trimRight().endsWith('```') ? '\n' : ' '}By the way, your OpenRouter credit is finished, '
-            'so I answered with ${answeredBy!.onGroq ? 'free Groq' : 'a free OpenRouter model'}.');
+            'so I answered with ${answeredBy!.route.onGroq ? 'free Groq' : 'a free OpenRouter model'}.');
       }
       await Store.instance.settled;
       if (Store.instance.takeNotSaved() case final problem?) {
@@ -509,6 +541,11 @@ class Brain {
           ..karen = "I read you your messages. I don't keep their words here.";
       } else {
         turn.karen = answer;
+      }
+      if (me.by case final by? when answer.isNotEmpty) {
+        turn.by = by;
+        _answers.add(by);
+        if (_answers.length > 50) _answers.removeAt(0);
       }
       me.closed = true;
       _keep(chat, turn, moved);
@@ -562,26 +599,47 @@ class Brain {
     }
   }
 
-  /// Who may see message words: Groq, then paid Haiku with zero retention while today's limit allows it.
-  List<BrainRoute> _privateRoutes(List<Map<String, dynamic>> msgs) => [
-        ...AnviConfig.routesOf('groq'),
-        if (cfg.openrouterKey.isNotEmpty &&
-            Store.instance.triage.canSpend(privatePaidRoute.cost(_estimate(msgs), _paidReply), now()))
-          BrainRoute(privatePaidRoute.provider, privatePaidRoute.model),
-      ];
+  /// Whether a paid answer is Karen's own doing, so that it counts towards the daily limit: in Smart mix and in
+  /// private Chats. The paid Brain the user chose has no limit.
+  bool _paysByHerself(bool private) => private || cfg.brainName == 'mix';
+
+  /// Who can be asked, best first. Message words are only seen by Groq, then by paid Haiku with zero retention.
+  /// What Karen would pay for by herself is left out when it could pass today's limit.
+  List<BrainRoute> _routes(List<Map<String, dynamic>> msgs, bool private, bool work) {
+    final wanted = private
+        ? [
+            ...AnviConfig.routesOf('groq'),
+            if (cfg.openrouterKey.isNotEmpty) BrainRoute(privatePaidRoute.provider, privatePaidRoute.model),
+          ]
+        : cfg.turnRoutes(work);
+    if (!_paysByHerself(private)) return wanted;
+    return [for (final r in wanted) if (!r.paid || Store.instance.triage.canSpend(_mostCost(msgs, r), now())) r];
+  }
+
+  bool _limitReached(List<BrainRoute> routes, bool private) =>
+      _paysByHerself(private) && cfg.openrouterKey.isNotEmpty && !routes.any((r) => r.paid);
+
+  static TriageRoute _price(BrainRoute route) =>
+      paidRoutes.firstWhere((p) => p.model == route.model, orElse: () => privatePaidRoute);
+
+  /// The most an answer can cost, in rupees: counted in bytes, because Telugu and Hindi letters are more than a
+  /// token each three, and with a quarter more for what Claude keeps in its cache.
+  double _mostCost(List<Map<String, dynamic>> msgs, BrainRoute route) => _price(route)
+      .cost((utf8.encode(jsonEncode(msgs)).length ~/ 3 + jsonEncode(_tools).length ~/ 4) * 5 ~/ 4, _paidReply);
+
   static const _paidReply = 3000; // the most a paid answer may cost, in tokens
   static const _longestWait = Duration(seconds: 45);
 
   /// Sends [msgs] to the first route that can answer. One that fails is left alone for a while and the next is
   /// asked; when all are resting, waits for the first to be ready again, up to [_longestWait] altogether.
   Stream<Map<String, dynamic>> _streamWithFallback(List<Map<String, dynamic>> msgs, bool useTools,
-      bool wantsAction, _TurnState turn) async* {
+      bool work, _TurnState turn) async* {
     final private = turn.private;
     var routes = <BrainRoute>[];
     var waited = Duration.zero;
     var networkFailures = 0;
     for (var round = 0; round < 6; round++) {
-      routes = private ? _privateRoutes(msgs) : cfg.turnRoutes(wantsAction);
+      routes = _routes(msgs, private, work);
       final unreachable = <String>{}; // services
       var online = false; // some service answered, if only with an error
       void restUnreachable() {
@@ -591,14 +649,20 @@ class Brain {
         }
       }
 
+      final passed = <(BrainRoute, Trouble)>[];
       for (final route in routes) {
-        if (unreachable.contains(route.service) || _rests.of(route, now(), private: private) != null) continue;
+        if (_rests.of(route, now(), private: private) case final rest?) {
+          passed.add((route, rest.trouble));
+          continue;
+        }
+        if (unreachable.contains(route.service)) continue;
+        final by = Answerer(route, _why(passed, private, work, _limitReached(routes, private)));
         var begun = false; // from here on it is never started again on another route
         try {
-          await for (final delta in _stream(msgs, useTools, route, private)) {
+          await for (final delta in _stream(_withBrainFacts(msgs, by), useTools, route, private)) {
             if (!begun && _isAnswer(delta)) {
               begun = true;
-              answeredBy = route;
+              answeredBy = turn.by = by;
               if (unreachable.isNotEmpty) restUnreachable();
               if (route.paid) _creditSaid(false);
             }
@@ -610,6 +674,7 @@ class Brain {
           Diag.error('Brain: $route, ${e.trouble.name}${e.status == 0 ? '' : ' (${e.status})'}, '
               'about ${_estimate(msgs)} tokens with ${_groups.map((g) => g.name).join(', ')} tools');
           _rests.add(route, e, private: private);
+          passed.add((route, e.trouble));
           if (e.missingTool case final name?) _groups.addAll({?ToolGroup.of(name)});
           if (e.trouble == Trouble.credit) _creditGone = true;
           if (begun) throw AnviError('${route.service} stopped in the middle of the answer. Please ask again.');
@@ -617,6 +682,7 @@ class Brain {
           if (!_isNetworkError(e)) rethrow;
           if (begun) throw AnviError('The connection dropped in the middle of the answer. Please ask again.');
           unreachable.add(route.service);
+          passed.add((route, Trouble.unreachable));
         }
       }
       if (unreachable.isNotEmpty && !online) {
@@ -647,6 +713,34 @@ class Brain {
     throw AnviError(_whyNobody(routes, private));
   }
 
+  /// Why a question goes to the route after those [passed] over: what was wrong with them, or the user's choice.
+  String _why(List<(BrainRoute, Trouble)> passed, bool private, bool work, bool limitReached) {
+    final limit = work && limitReached && !private ? "today's one rupee for paid answers is used up" : null;
+    if (passed.isNotEmpty) {
+      final first = <String, String>{}; // one reason for each service
+      for (final (route, trouble) in passed) {
+        first[route.service] ??= trouble.then(route.shortName);
+      }
+      return {?limit, ...first.values}.join(' and ');
+    }
+    if (limit != null) return limit;
+    if (cfg.brainName != Store.instance.brain) return 'there is no OpenRouter key on this phone';
+    return switch (cfg.brainName) {
+      'mix' when !private => 'Smart mix uses it for ${work ? 'work with several steps' : 'talk and small jobs'}',
+      'groq' => 'the user chose it',
+      _ when private => 'this Chat has private words, which go to Groq first',
+      _ => 'the user chose it',
+    };
+  }
+
+  /// [msgs] with who answers this and who answered before added to the facts, when the question may be about that.
+  List<Map<String, dynamic>> _withBrainFacts(List<Map<String, dynamic>> msgs, Answerer by) {
+    final facts = msgs.lastIndexWhere((m) => m['role'] == 'user') - 1;
+    if (!_groups.contains(ToolGroup.brain) || facts < 1 || msgs[facts]['role'] != 'system') return msgs;
+    final earlier = _answers.isNotEmpty ? _answers : [for (final t in _chats.open.turns) ?t.by];
+    return [...msgs]..[facts] = {'role': 'system', 'content': '${msgs[facts]['content']}${BrainTools.facts(by, earlier, now())}'};
+  }
+
   /// The route that is ready again first, and why it rests (null when it is ready now).
   (BrainRoute, RouteFailure?) _soonest(Iterable<BrainRoute> routes, bool private) {
     final at = now();
@@ -664,8 +758,8 @@ class Brain {
       troubles.add(trouble);
       reasons.add(trouble.at(service));
     }
-    if (private && cfg.openrouterKey.isNotEmpty && Store.instance.triage.spentToday > 0 && !routes.any((r) => r.paid)) {
-      reasons.add("I've reached today's one rupee limit for private answers");
+    if (_limitReached(routes, private)) {
+      reasons.add("I've reached today's one rupee limit for paid answers");
     }
     if (troubles.contains(Trouble.credit)) _creditSaid(true);
     final wait = _soonest(routes, private).$2?.until.difference(now()) ?? Duration.zero;
@@ -729,41 +823,43 @@ class Brain {
         if (onGroq && model.startsWith('openai/gpt-oss')) 'reasoning_effort': 'low',
         // Claude caches the unchanging start of the prompt (tools + system): a tenth of the price after the first call
         if (model.startsWith('anthropic/')) 'cache_control': {'type': 'ephemeral'},
-        // message words only go to OpenRouter providers that keep nothing, and it says what the call cost
+        // message words only go to OpenRouter providers that keep nothing
         if (private) 'provider': {'zdr': true, 'data_collection': 'deny'},
-        if (private) 'usage': {'include': true},
+        if (route.paid) 'usage': {'include': true}, // it says what the call cost
         if (useTools) 'tools': _tools,
         if (useTools) 'tool_choice': 'auto',
       });
-    final response = await client.send(request).timeout(const Duration(seconds: 45));
-    if (response.statusCode != 200) {
-      final body = await response.stream.bytesToString();
-      throw RouteFailure.of(response.statusCode, response.headers, body, now());
-    }
-    final lines = response.stream.transform(utf8.decoder).transform(const LineSplitter());
-    var written = 0;
+    final triage = Store.instance.triage;
+    final own = route.paid && _paysByHerself(isPrivate);
+    final most = own ? _mostCost(msgs, route) : 0.0;
     double? cost; // rupees
+    var written = 0;
+    if (own) triage.hold(most);
     try {
+      final response = await client.send(request).timeout(const Duration(seconds: 45));
+      if (response.statusCode != 200) {
+        final body = await response.stream.bytesToString();
+        throw RouteFailure.of(response.statusCode, response.headers, body, now());
+      }
+      final lines = response.stream.transform(utf8.decoder).transform(const LineSplitter());
       await for (final line in lines) {
         if (!line.startsWith('data:')) continue;
         final data = line.substring(5).trim();
         if (data == '[DONE]') break;
-        written += data.length;
         final chunk = jsonDecode(data);
-        if (chunk['error'] != null) throw RouteFailure.inStream(chunk['error'], now());
         final usage = chunk['usage'];
         if (usage is Map && usage['cost'] is num) cost = (usage['cost'] as num) * rupeesPerDollar;
+        if (chunk['error'] != null) throw RouteFailure.inStream(chunk['error'], now());
+        written += data.length;
         final choices = chunk['choices'] as List? ?? [];
         if (choices.isNotEmpty) yield Map<String, dynamic>.from(choices.first['delta'] ?? {});
       }
     } finally {
       // also when interrupted: what was already written is paid for
-      if (private) {
-        final spent = cost ?? privatePaidRoute.cost(_estimate(msgs), written ~/ 3);
-        Store.instance.triage
-          ..startDay(now())
-          ..spentToday += spent;
-        unawaited(Store.instance.save());
+      if (route.paid) {
+        final spent = cost ?? (written == 0 ? 0.0 : _price(route).cost(_estimate(msgs), written ~/ 3));
+        own ? triage.settle(most, spent, now()) : triage.choseToSpend(spent, now());
+        if (spent > 0) unawaited(Store.instance.save());
       }
     }
   }
@@ -774,6 +870,9 @@ class _TurnState {
 
   /// The conversation holds private words, so it only goes to Brains that may see them.
   bool private;
+
+  /// The Brain that answers it.
+  Answerer? by;
   _TurnState(this.turn, this.private);
   bool closed = false;
   bool cancelled = false;

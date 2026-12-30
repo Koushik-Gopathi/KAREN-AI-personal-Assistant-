@@ -252,7 +252,7 @@ void main() {
         ..spentToday = dailyCapRupees;
       store.chats.open.private = true;
       final (said, _) = await gaveUp('groq', [busy, busy]);
-      expect(said, "Groq is busy, and I've reached today's one rupee limit for private answers. Try again in about 2 minutes.");
+      expect(said, "Groq is busy, and I've reached today's one rupee limit for paid answers. Try again in about 2 minutes.");
     });
   });
 

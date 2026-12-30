@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:anvi/brain.dart';
 import 'package:anvi/chats.dart';
 import 'package:anvi/diag.dart';
+import 'package:anvi/people.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/planner_tools.dart';
 import 'package:anvi/screen.dart';
@@ -138,6 +139,15 @@ const typical = <String, List<String>>{
   'background_listening': [
     'keep listening in the background', 'stop listening when the screen is off', 'బ్యాక్‌గ్రౌండ్‌లో వింటూ ఉండు', //
     'बैकग्राउंड में सुनते रहो', 'background lo vintu undu', 'background mein sunte raho',
+  ],
+  'choose_brain': [
+    'which brain are you using', 'use smart mix', 'stay on Groq', 'why did you change your brain', 'which AI are you',
+    'why did you switch', 'are you ChatGPT', 'use the paid one', 'go back to the free one', 'stay on grok', 'use Claude', //
+    'what model are you running on', 'which brian are you using', 'change your brain to Haiku',
+    'నువ్వు ఏ బ్రెయిన్ వాడుతున్నావు', 'స్మార్ట్ మిక్స్ వాడు', 'तुम कौन सा ब्रेन इस्तेमाल कर रही हो', 'ग्रोक पर रहो',
+    'ye brain vaadutunnav', 'kaun sa brain use kar rahi ho', 'smart mix pe jao',
+    'how much did you spend today', 'how much money have you spent', 'what do you cost me', 'నువ్వు ఈరోజు ఎంత ఖర్చు చేశావు',
+    'तुमने आज कितना खर्च किया', 'nuvvu eeroju entha kharchu chesav', 'tumne aaj kitna kharch kiya',
   ],
   'open_phone_settings': [
     'open wifi settings', 'turn on bluetooth', 'turn off why fi', 'switch on mobile data', 'increase the brightness', 'hotspot on', //
@@ -632,9 +642,9 @@ void main() {
     });
 
     test('the words for a message Karen asked for, whatever they are', () async {
-      final realContacts = Tools.findContact;
-      addTearDown(() => Tools.findContact = realContacts);
-      Tools.findContact = (_) async => {'contacts': [{'name': 'Arjun', 'numbers': ['9000000001']}]};
+      final realContacts = Tools.contacts;
+      addTearDown(() => Tools.contacts = realContacts);
+      Tools.contacts = ({ask = true}) async => [SavedContact('Arjun', const [SavedNumber('9000000001')])];
       ai.script.addAll([Say.tool('whatsapp_message', {'number': 'Arjun'}), const Say('Tell me the words.')]);
       await say(karen, 'message Arjun');
       await say(karen, 'why is the mango sweet');

@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'brain_routes.dart' show Answerer;
 import 'safe_file.dart';
 
 /// One question and Karen's answer.
@@ -22,11 +23,15 @@ class Turn {
   List<String> steps;
   bool interrupted;
 
+  /// The Brain that gave the answer; null when there was none, or it is from before this was kept.
+  Answerer? by;
+
   /// The answer as it was spoken, when it repeated words from the user's messages: those are used while the
   /// app is open and never saved.
   String? live;
 
-  Turn({required this.at, required this.you, this.karen = '', this.steps = const [], this.interrupted = false});
+  Turn({required this.at, required this.you, this.karen = '', this.steps = const [], this.interrupted = false,
+      this.by});
 
   /// Still being answered.
   bool get pending => karen.isEmpty && !interrupted;
@@ -40,6 +45,7 @@ class Turn {
         'karen': karen,
         if (steps.isNotEmpty) 'steps': steps,
         if (interrupted || pending) 'interrupted': true,
+        if (by != null) 'by': by!.toJson(),
       };
 
   static Turn fromJson(Map json) => Turn(
@@ -48,6 +54,7 @@ class Turn {
         karen: '${json['karen'] ?? ''}',
         steps: [for (final s in json['steps'] as List? ?? []) '$s'],
         interrupted: json['interrupted'] == true,
+        by: Answerer.fromJson(json['by']),
       );
 }
 

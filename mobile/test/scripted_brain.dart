@@ -98,6 +98,9 @@ class ScriptedBrain {
   Say Function(Sent request) plain = (_) => const Say('');
   final plainSent = <Sent>[];
 
+  /// What each answer from a paid model costs, in dollars, unless its line in the script says.
+  double? paidCost;
+
   late final client = MockClient.streaming((request, body) async {
     final raw = utf8.decode(await body.toBytes());
     if (!request.url.path.endsWith('/chat/completions')) return http.StreamedResponse(const Stream.empty(), 404);
@@ -111,7 +114,8 @@ class ScriptedBrain {
               {
                 'message': {'content': say.text}
               }
-            ]
+            ],
+            if (say.cost != null) 'usage': {'cost': say.cost},
           }))),
           say.status);
     }
@@ -137,13 +141,15 @@ class ScriptedBrain {
               }
             ]
           };
+    final paid = asked.host == 'openrouter.ai' && !asked.model.endsWith(':free');
+    final cost = say.cost ?? (paid ? paidCost : null);
     final chunks = [
       {
         'choices': [
           {'delta': delta}
         ]
       },
-      if (say.cost != null) {'choices': [], 'usage': {'cost': say.cost}},
+      if (cost != null) {'choices': [], 'usage': {'cost': cost}},
       if (say.breaks)
         {
           'error': {'code': 502, 'message': say.message},

@@ -8,6 +8,8 @@ import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'config.dart';
+import 'store.dart';
+import 'triage.dart' show rupeesPerDollar;
 
 /// Karen's eyes on the phone: one photo (camera or gallery), one question, one answer.
 /// The photo is sent to the vision model for this question and not kept anywhere.
@@ -48,6 +50,7 @@ class PhoneVision {
     final (url, key, model) = private
         ? (cfg.urlFor('groq'), cfg.keyFor('groq'), '${AnviConfig.brains['groq']!['vision']}')
         : (cfg.brainUrl, cfg.brainKey, cfg.visionModel);
+    final paid = url != cfg.urlFor('groq') && !model.endsWith(':free'); // only when the user chose the paid Brain
     final mime = image.length > 4 && image[0] == 0x89 && image[1] == 0x50
         ? 'image/png'
         : image.length > 12 && image[8] == 0x57 && image[9] == 0x45
@@ -57,6 +60,7 @@ class PhoneVision {
       'model': model,
       'max_tokens': 700,
       'temperature': 0.2,
+      if (paid) 'usage': {'include': true},
       'messages': [
         {'role': 'system', 'content': _prompt},
         {
@@ -85,6 +89,10 @@ class PhoneVision {
         final data = jsonDecode(utf8.decode(r.bodyBytes));
         if (r.statusCode != 200) {
           return {'error': 'vision model failed (${r.statusCode}): ${data['error']?['message'] ?? ''}'};
+        }
+        if (paid && data['usage'] is Map && data['usage']['cost'] is num) {
+          Store.instance.triage.choseToSpend(data['usage']['cost'] * rupeesPerDollar, DateTime.now());
+          unawaited(Store.instance.save());
         }
         final answer = '${data['choices'][0]['message']['content'] ?? ''}'.trim();
         return answer.isEmpty ? {'error': 'the vision model returned nothing'} : {'answer': answer};

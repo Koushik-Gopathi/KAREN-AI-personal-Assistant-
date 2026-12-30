@@ -73,7 +73,7 @@ While a task runs, the steps she takes appear above the reply (✓ done, ? waiti
 | "Look at my screen and explain this error", "read the bill in Downloads/bill.jpg" | Looks at the screen or an image with a vision model (`qwen/qwen3.8-27b` on Groq) |
 | On the phone: "look at this and tell me the amount", "read this notice" | Opens the camera, you take the photo, she reads it |
 | "Remember my bike service is on Friday", "what do you remember?", "good morning" | Long-term memory; daily briefing with weather, news and reminders |
-| On the phone: "WhatsApp Rahul I'm running late", "call Amma", "set an alarm for 6:30", "navigate to Charminar" | Finds the contact, prepares the message (you tap send), sets alarms/timers, opens Maps |
+| On the phone: "WhatsApp Rahul I'm running late", "call Amma", "set an alarm for 6:30", "navigate to Charminar" | Finds the contact, also by first name or a similar sound (she asks "is that the right one?" first), prepares the message (you tap send), sets alarms/timers, opens Maps |
 | On the phone: "open Instagram", "read my WhatsApp notifications", "turn on the flashlight", "volume 40", "battery?", "open Bluetooth settings" | Phone apps, notifications, flashlight, volume, battery, settings pages |
 | On the phone: "what's on my calendar this week?", "add a meeting tomorrow at 4" | Reads and adds calendar events |
 | Share → Karen from any app | Summarises shared text or links; PDFs/Word files are read through the laptop |
@@ -143,6 +143,8 @@ Settings → **Brain**:
 | OpenRouter (paid, best) | `anthropic/claude-haiku-4.5` → `gemini-3.1-flash-lite` | ~$0.0006-0.004 per request |
 
 Add `OPENROUTER_API_KEY` to `.env` for the OpenRouter choices (get a key at [openrouter.ai](https://openrouter.ai)). Claude caches the unchanging start of the prompt (tools + system prompt), so repeat requests cost about a tenth; Diagnostics shows the day's spend and how much came from the cache.
+
+On the phone, Smart mix uses free Groq for talk and small jobs, and Claude Haiku 5.5 for work with several steps or when Groq is busy. What Karen pays for by herself (Smart mix, private Chats, checking messages) stops at ₹1 a day; then she goes on with free Groq. Ask "how much did you spend today?".
 
 ## Telugu and Hindi
 

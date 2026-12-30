@@ -7,11 +7,14 @@ import 'package:android_intent_plus/android_intent.dart';
 import 'package:http/io_client.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'brain_tools.dart';
 import 'chat_tools.dart';
 import 'config.dart';
+import 'diag.dart';
 import 'message_guard.dart';
 import 'message_tools.dart';
 import 'messages.dart' show messageWords;
+import 'people.dart';
 import 'phone_assistant.dart';
 import 'phone_skills.dart';
 import 'planner_tools.dart';
@@ -52,9 +55,9 @@ final phoneTools = [
   _tool('open_link', 'Open a website, app link or search on the phone.', {'url': _str('URL, or text to search Google')},
       ['url']),
   _tool('call_number', "Open the phone's dialer ready to call a contact or number (the user taps call).",
-      {'number': _str('contact name from the phone, or a phone number')}, ['number']),
+      {'number': _str("the name as the user said it, or a phone number")}, ['number']),
   _tool('send_sms', 'Open an SMS with the message filled in; the user taps send. Same rules as whatsapp_message.', {
-    'number': _str('contact name or phone number'),
+    'number': _str('the name as the user said it, or a phone number'),
     'message': {'type': 'string'},
     'confirmed': {'type': 'boolean'},
     'no_message': {'type': 'boolean'},
@@ -64,9 +67,9 @@ final phoneTools = [
       'Open a WhatsApp chat with the message filled in; the user taps send. '
           "If the user hasn't said what to write, leave message out. Never put your words to the user in it.",
       {
-        'number': _str('contact name or number with country code'),
+        'number': _str('the name as the user said it, or a number with country code'),
         'message': _str("in the user's words where they gave them"),
-        'confirmed': {'type': 'boolean', 'description': 'true only after a yes to the message you read out'},
+        'confirmed': {'type': 'boolean', 'description': 'true only after a yes to what you read out'},
         'no_message': {'type': 'boolean', 'description': 'true only to just open the chat'},
       },
       ['number']),
@@ -95,11 +98,12 @@ final phoneTools = [
   ...PlannerTools.tools,
   ...MessageTools.tools,
   ...ChatTools.tools,
+  ...BrainTools.tools,
   ...ScreenTools.tools,
   ...PhoneAssistantTools.tools,
 ];
 
-String toolStatus(String name, Map args) => name == ChatTools.name ? ChatTools.status(args) : name == PhoneAssistantTools.name ? PhoneAssistantTools.status(args) : name == ScreenTools.icon || name == ScreenTools.question ? ScreenTools.status(name, args) : PlannerTools.names.contains(name) ? PlannerTools.status(name) : MessageTools.names.contains(name) ? MessageTools.status(name) : PhoneSkills.names.contains(name) ? PhoneSkills.status(name, args) : switch (name) {
+String toolStatus(String name, Map args) => name == ChatTools.name ? ChatTools.status(args) : name == BrainTools.name ? BrainTools.status : name == PhoneAssistantTools.name ? PhoneAssistantTools.status(args) : name == ScreenTools.icon || name == ScreenTools.question ? ScreenTools.status(name, args) : PlannerTools.names.contains(name) ? PlannerTools.status(name) : MessageTools.names.contains(name) ? MessageTools.status(name) : PhoneSkills.names.contains(name) ? PhoneSkills.status(name, args) : switch (name) {
       'web_search' => 'searching: ${args['query'] ?? ''}',
       'get_news' => 'checking the news',
       'get_weather' => 'checking the weather',
@@ -119,17 +123,37 @@ String toolStatus(String name, Map args) => name == ChatTools.name ? ChatTools.s
 // ---------------------------------------------------------------------------
 // Runs tools: web/news/weather on the phone, PC actions through Karen on the PC
 // ---------------------------------------------------------------------------
+class _Person {
+  final String name;
+  final SavedNumber? _number; // null when it isn't clear yet which of theirs
+  final SavedContact? contact;
+  final bool sure; // the user named them, or said yes to them
+  final String called; // what the user called them, '' when they gave no name
+  _Person(this.name, this._number, this.contact, {required this.sure, required this.called});
+
+  /// With the country code, as WhatsApp needs it.
+  String get number => _number?.international ?? '';
+  String get dial => _number?.number ?? '';
+}
+
 class Tools {
   final AnviConfig cfg;
   final http.Client client;
   late final PcBridge pc = PcBridge(cfg);
   final _guard = MessageGuard();
+  SavedContact? _inQuestion; // whom Karen last asked about: "Is that the right one?"
 
   /// Whether what the user says in [turn] may answer Karen's question about a message.
   bool expectingWords(int turn) => _guard.expecting(turn);
 
-  /// Looks a name up in the phone's contacts; tests swap in a fake.
-  static Future<Map<String, dynamic>> Function(String who) findContact = PhoneSkills.findContact;
+  /// A new Chat has begun: Karen's questions from the one before are dropped.
+  void startOver() => _guard.startOver();
+
+  /// What the Brain should do now if the user just said yes to the person Karen asked about.
+  String? goOn(int turn, String said, String lastReply) => _guard.goOn(turn, said, lastReply);
+
+  /// The phone's contacts, or null when Karen may not see them; with [ask] she asks for that. Tests swap in a fake.
+  static Future<List<SavedContact>?> Function({bool ask}) contacts = PhoneSkills.contacts;
   Tools(this.cfg, this.client);
 
   /// [saying] is what Karen has said so far in this turn.
@@ -151,37 +175,49 @@ class Tools {
           return await speedTest();
         case 'open_link':
           if (opensMessage(arg('url'))) {
-            return {'error': 'nothing was opened: use whatsapp_message or send_sms for a message, never a link'};
+            return {'error': 'nothing was opened: use whatsapp_message, send_sms or call_number, never a link'};
           }
           return await PhoneActions.openLink(arg('url'));
-        case 'call_number' || 'send_sms' || 'whatsapp_message':
-          final offer = name == 'call_number' ? null : _replyOfferFor(arg('number'), userText);
-          if (offer != null) return offer;
-          final resolved = await _numberFor(arg('number'), whatsapp: name == 'whatsapp_message');
-          if (resolved.containsKey('error') || resolved.containsKey('choose')) {
-            _guard.notYet(turn, userText);
-            return resolved;
+        case 'call_number' || 'send_sms' || 'whatsapp_message' || lookUpTool:
+          final who = name == lookUpTool ? arg('name') : arg('number');
+          final message = name == 'send_sms' || name == 'whatsapp_message';
+          if (message) {
+            final offer = _replyOfferFor(who, userText);
+            if (offer != null) return offer;
+            if (!_guard.mayMessage(turn, userText)) return MessageGuard.nobodyAsked;
           }
-          final to = resolved['number'] as String;
-          var message = '';
-          if (name != 'call_number') {
+          final found = await _find(name, who, turn, userText, lastReply);
+          final person = found.person;
+          if (person == null) return found.told!;
+          final to = (number: person.number, name: person.name);
+          var words = '';
+          if (message) {
             final answer = _guard.check(
-                to: (number: to, name: '${resolved['contact'] ?? ''}'), who: arg('number'),
+                to: to, sure: person.sure, called: person.called, tool: name,
                 message: arg('message'), confirmed: flag('confirmed'), empty: flag('no_message'),
                 turn: turn, said: userText, karenSaid: lastReply, saying: saying);
             switch (answer) {
               case HoldMessage(:final result):
                 return result;
-              case OpenChat(message: final words):
-                message = words;
+              case OpenChat(message: final typed):
+                words = typed;
             }
+          } else if (!person.sure && person.name.isNotEmpty) {
+            return _guard.askWho(to, called: person.called, tool: name, turn: turn, said: userText);
+          }
+          if (name == lookUpTool) {
+            return {
+              'contacts': [
+                {'name': person.name, 'numbers': [for (final n in person.contact?.numbers ?? <SavedNumber>[]) n.number]}
+              ]
+            };
           }
           final result = name == 'call_number'
-              ? await PhoneActions.dial(to)
+              ? await PhoneActions.dial(person.dial)
               : name == 'send_sms'
-                  ? await PhoneActions.sms(to, message)
-                  : await PhoneActions.whatsapp(to, message);
-          return {...result, if (resolved['contact'] != null) 'contact': resolved['contact']};
+                  ? await PhoneActions.sms(person.dial, words)
+                  : await PhoneActions.whatsapp(person.number, words);
+          return {...result, if (person.name.isNotEmpty) 'contact': person.name};
         case 'set_alarm':
           return await PhoneActions.alarm(number('hour'), number('minute'), arg('label'));
         case 'set_timer':
@@ -192,6 +228,7 @@ class Tools {
           return await PhoneVision.look(cfg, client, arg('question'), arg('source'), private: private);
         default:
           if (name == ChatTools.name) return await ChatTools.run(args);
+          if (name == BrainTools.name) return await BrainTools.run(args, cfg, userText);
           if (name == ScreenTools.icon) return await ScreenTools.run(args);
           if (name == PhoneAssistantTools.name) return await PhoneAssistantTools.run(args);
           if (name == 'answer_offer') {
@@ -249,29 +286,138 @@ class Tools {
     };
   }
 
-  /// A phone number from a contact name (or the number itself).
-  Future<Map<String, dynamic>> _numberFor(String who, {required bool whatsapp}) async {
-    if (RegExp(r'^[\d\s()+-]{6,}$').hasMatch(who)) {
-      return {'number': _withCountryCode(who, whatsapp)};
+  /// Who the user means by [who], for [tool]; or what to tell the Brain when that isn't clear.
+  Future<({_Person? person, Map<String, dynamic>? told})> _find(
+      String tool, String who, int turn, String userText, String lastReply) async {
+    ({_Person? person, Map<String, dynamic>? told}) tell(Map<String, dynamic> result, [List<String> names = const []]) {
+      _guard.notYet(turn, userText, names);
+      return (person: null, told: result);
     }
-    final found = await findContact(who);
-    if (found.containsKey('error')) return found;
-    final contacts = (found['contacts'] as List).cast<Map>();
-    final numbers = [for (final c in contacts) for (final n in c['numbers'] as List) (c['name'], '$n')];
-    final unique = {for (final (_, n) in numbers) n.replaceAll(RegExp(r'[^\d+]'), '')};
-    if (unique.length > 1) {
-      return {'choose': true, 'matches': contacts, 'instruction': 'Ask the user which contact/number they mean.'};
+
+    final all = _guard.allSaid(turn, userText);
+    if (who.trim().isEmpty) return tell({'ask_user': 'Nothing was opened. Ask the user who they mean, and stop there.'});
+
+    SavedContact contact;
+    var sure = true, called = who.trim();
+    SavedNumber? number; // the only one that can be meant
+    // "Kiran (mobile ending 3210)", if that is what she read out
+    final offered = _guard.offered(turn);
+    final pick = RegExp(r'\s*\(?(?:\w+ )?ending (?:in )?(\d{3,4})\)?').firstMatch(called);
+    if (pick != null) called = called.replaceFirst(pick.group(0)!, '').trim();
+    final ending = offered.contains(called) ? pick?.group(1) : null;
+    if (RegExp(tool == 'call_number' ? r'^[\d\s()+-]{3,}$' : r'^[\d\s()+-]{6,}$').hasMatch(who)) {
+      final digits = who.replaceAll(RegExp(r'\D'), '');
+      final given = all.replaceAll(RegExp(r'[\s()+-]'), '').contains(digits);
+      number = SavedNumber(who);
+      final owner = digits.length < 6 || (given && tool != lookUpTool)
+          ? null
+          : (await contacts(ask: false))?.where((c) => c.has(who)).firstOrNull;
+      if (owner == null) {
+        return (person: _Person('', number, null, sure: given, called: ''), told: null);
+      }
+      // the Brain chose this person, by a number the user didn't say
+      contact = owner;
+      sure = given || saidWholeName(owner.name, all);
+      called = partSaid(owner.name, all);
+    } else if (_inQuestion case final asked? when findPerson(called, [asked]) is! Nobody &&
+        _guard.settled((number: '', name: asked.name), tool: tool, turn: turn, said: userText, karenSaid: lastReply)) {
+      contact = asked; // the user's yes was for exactly this one
+    } else {
+      final everyone = await contacts();
+      if (everyone == null) {
+        Diag.personSearch = 'contacts permission is off';
+        return tell({
+          'error': 'You may not see the contacts: the permission is off, so you could not look for $called. Tell the user that, '
+              'never that nobody was found. They can allow Contacts in your Settings.',
+        });
+      }
+      final reachable = [for (final c in everyone) if (c.numbers.isNotEmpty) c];
+      var found = findPerson(called, reachable);
+      if (found case Exactly(:final person) when !saidWholeName(person.name, all)) {
+        // the full name is the Brain's, not the user's
+        final chosen = offered.contains(person.name);
+        final part = chosen ? '' : partSaid(called, all);
+        if (!(chosen && saidWholeName(person.name, all, anywhere: true))) {
+          found = part.isEmpty ? Close(person) : findPerson(part, reachable);
+          called = part;
+        }
+      }
+      if (found case Several(:final people) when ending != null) {
+        final one = [for (final p in people) for (final n in p.numbers) if (n.spoken.endsWith(ending)) (p, n)];
+        if (one.length == 1) found = Close(SavedContact('${one.single.$1.name} (${one.single.$2.spoken})', [one.single.$2]));
+      }
+      Diag.personSearch = '${reachable.length} contacts with a number, ${switch (found) {
+        Exactly() => 'full name found',
+        Close() => 'one is close, so I ask',
+        Several(:final people) => '${people.length} fit, so I ask',
+        Nobody() => 'nobody is close',
+      }}';
+      switch (found) {
+        case Exactly(:final person):
+          contact = person;
+        case Close(:final person):
+          contact = person;
+          sure = false;
+        case Several(:final people):
+          return tell(_which(people), [for (final p in people.take(3)) p.name]);
+        case Nobody():
+          final without = findPerson(called, everyone);
+          return tell({
+            'error': switch (without) {
+              Exactly(:final person) || Close(:final person) => '${person.name} is in the contacts, but without a phone number',
+              _ => "nobody in the contacts has a name like '$called'",
+            },
+            'instruction': 'Nothing was opened. Say so, and ask for another name.',
+          });
+      }
     }
-    return {'number': _withCountryCode(numbers.first.$2, whatsapp), 'contact': numbers.first.$1};
+    if (ending != null) number ??= contact.numbers.where((n) => n.spoken.endsWith(ending)).firstOrNull;
+
+    sure = sure ||
+        _guard.settled((number: number?.international ?? '', name: contact.name),
+            tool: tool, turn: turn, said: userText, karenSaid: lastReply);
+    _inQuestion = sure ? _inQuestion : contact;
+    if (tool == lookUpTool) return (person: _Person(contact.name, number, contact, sure: sure, called: called), told: null);
+
+    var choice = number != null ? [number] : tool == 'call_number' ? contact.forCall : contact.forMessage;
+    if (choice.isEmpty) {
+      if (tool == 'send_sms') {
+        choice = contact.forCall;
+      } else if (sure) {
+        return tell({
+          'error': '${contact.name} has only a landline number, which is not on WhatsApp. Nothing was opened. Say so, and offer to call.',
+        });
+      }
+    }
+    if (choice.length > 1 && sure) {
+      final meant = [for (final n in choice) if (RegExp('\\b${RegExp.escape(n.label)}\\b', caseSensitive: false).hasMatch(userText)) n];
+      if (meant.length != 1) {
+        return tell({
+          'choose': [for (final n in choice) '${contact.name} (${n.spoken})'],
+          'opened': 'nothing yet',
+          'instruction': 'Ask the user which of these numbers to use, and stop there. When they have said it, call this tool again '
+              'with the name and ending exactly as written here.',
+        }, [contact.name]);
+      }
+      choice = meant;
+    }
+    return (person: _Person(contact.name, choice.length == 1 ? choice.single : null, contact, sure: sure, called: called), told: null);
   }
 
-  static String _withCountryCode(String number, bool whatsapp) {
-    var digits = number.replaceAll(RegExp(r'[^\d+]'), '');
-    if (!whatsapp) return digits;
-    digits = digits.replaceAll('+', '');
-    if (digits.length == 10) digits = '91$digits'; // Indian mobile without country code
-    if (digits.startsWith('0') && digits.length == 11) digits = '91${digits.substring(1)}';
-    return digits;
+  /// Several people fit: only their names go to the Brain, at most three.
+  static Map<String, dynamic> _which(List<SavedContact> people) {
+    final shown = people.take(3).toList();
+    final names = [
+      for (final p in shown)
+        shown.where((o) => o.name.toLowerCase() == p.name.toLowerCase()).length > 1 ? '${p.name} (${p.numbers.first.spoken})' : p.name,
+    ];
+    return {
+      'choose': names,
+      if (people.length > 3) 'and_more_like_these': people.length - 3,
+      'opened': 'nothing yet',
+      'instruction': 'Ask the user which one they mean, reading out these names, and stop there. When they have said it, call this tool '
+          'again with that name exactly as written here.',
+    };
   }
 
   // --- speed test (Cloudflare) ----------------------------------------------------
