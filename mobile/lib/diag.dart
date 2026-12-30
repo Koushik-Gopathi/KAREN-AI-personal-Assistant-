@@ -9,6 +9,7 @@ class Diag {
   static int clipsFailed = 0;
   static String lastError = '';
   static DateTime? lastErrorAt;
+  static String personSearch = ''; // what the last search in the contacts came to, without names
   static int bargeIns = 0;
   static int echoesIgnored = 0;
 

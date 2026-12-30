@@ -6,6 +6,7 @@ import 'package:anvi/brain.dart';
 import 'package:anvi/chats.dart';
 import 'package:anvi/message_guard.dart';
 import 'package:anvi/message_tools.dart';
+import 'package:anvi/people.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/planner_tools.dart';
 import 'package:anvi/screen.dart';
@@ -23,7 +24,7 @@ void main() {
   const herQuestion = 'Sure! What would you like me to say?';
   const draft = 'Start with Flutter and Python, then read our last report.';
   final store = Store.instance;
-  final realOpen = PhoneActions.open, realContacts = Tools.findContact;
+  final realOpen = PhoneActions.open, realContacts = Tools.contacts;
   late ScriptedBrain ai;
   late Brain karen;
   late List<Uri> opened;
@@ -35,12 +36,10 @@ void main() {
       opened.add(uri);
       return true;
     };
-    Tools.findContact = (who) async => switch (who) {
-          'Arjun' => {'contacts': [{'name': 'Arjun', 'numbers': ['9000000001']}]},
-          'Rahul' => {'contacts': [{'name': 'Rahul CSE', 'numbers': [rahul]}]},
-          'Kiran' => {'contacts': [{'name': 'Kiran', 'numbers': ['9222222221']}, {'name': 'Kiran ECE', 'numbers': ['9222222222']}]},
-          _ => {'error': 'no contact called $who'},
-        };
+    Tools.contacts = ({ask = true}) async => [
+          for (final (name, number) in [('Arjun', '9000000001'), ('Rahul', rahul), ('Kiran CSE', '9222222221'), ('Kiran ECE', '9222222222')])
+            SavedContact(name, [SavedNumber(number)]),
+        ];
     MessageTools.source = phone = FakePhone();
     PlannerTools.triageBrain = null;
     store
@@ -54,7 +53,7 @@ void main() {
   });
   tearDown(() {
     PhoneActions.open = realOpen;
-    Tools.findContact = realContacts;
+    Tools.contacts = realContacts;
     store.chats = ChatStore();
     store.protocols.clear();
   });
@@ -77,7 +76,7 @@ void main() {
     test('"reply to my friend": her own question is never typed in, and nothing opens', () async {
       await turn("reply to my friend's message", [whatsapp(herQuestion), const Say(herQuestion)]);
       expect(opened, isEmpty);
-      expect(told()['ask_user'], contains('say'));
+      expect(told()['will_do'], endsWith('Do you mean Rahul?'), reason: 'the user named nobody, and her words are not in it');
     });
 
     test('no message at all: she asks', () async {
@@ -89,7 +88,7 @@ void main() {
     test("the user's request itself is not the message", () async {
       await turn("reply to my friend's message", [whatsapp("reply to my friend's message"), const Say('What?')]);
       expect(opened, isEmpty);
-      expect(told()['ask_user'], isNotNull);
+      expect(told()['will_do'], endsWith('Do you mean Rahul?'));
     });
 
     test('she cannot try again with made-up words in the same turn', () async {
@@ -153,9 +152,9 @@ void main() {
     });
 
     test('a person the user did not name is read out first, with who it is for', () async {
-      await turn("tell my friend I'm coming", [whatsapp("I'm coming"), const Say("For Rahul CSE: I'm coming. Okay?")]);
+      await turn("tell my friend I'm coming", [whatsapp("I'm coming"), const Say("Do you mean Rahul? Shall I send: I'm coming?")]);
       expect(opened, isEmpty);
-      expect(told()['will_do'], contains('Rahul CSE'));
+      expect(told()['will_do'], contains('Rahul'));
       await turn('yes', [whatsapp(null, confirmed: true), const Say('Tap send.')]);
       expect(typed(), ["I'm coming"]);
     });
@@ -180,12 +179,13 @@ void main() {
 
   test('words said before the contact was settled still count', () async {
     await turn("WhatsApp Kiran I'm running late", [whatsapp("I'm running late", to: 'Kiran'), const Say('Which Kiran?')]);
-    expect(told()['choose'], isTrue);
+    expect(told()['choose'], ['Kiran CSE', 'Kiran ECE']);
     expect(opened, isEmpty);
-    await turn('the ECE one', [whatsapp("I'm running late", to: '9222222222'), const Say("For Kiran ECE: I'm running late. Open it?")]);
-    expect(opened, isEmpty, reason: 'the Brain picked the person, so it is read out');
-    await turn('yes', [whatsapp(null, to: '9222222222', confirmed: true), const Say('Tap send.')]);
+    await turn('the second one', [whatsapp("I'm running late", to: 'Kiran ECE'), const Say("Do you mean Kiran ECE? Shall I send: I'm running late?")]);
+    expect(opened, isEmpty, reason: 'the Brain picked the person, so she asks');
+    await turn('yes', [whatsapp(null, to: 'Kiran ECE', confirmed: true), const Say('Tap send.')]);
     expect(typed(), ["I'm running late"]);
+    expect(opened.single.path, '/919222222222');
   });
 
   test('a saved protocol is in the words the user saved', () async {

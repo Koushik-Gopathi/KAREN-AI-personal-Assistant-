@@ -13,6 +13,7 @@ import 'package:torch_light/torch_light.dart';
 
 import 'background.dart';
 import 'messages.dart' show messageWords;
+import 'people.dart';
 import 'planner.dart';
 import 'planner_tools.dart';
 import 'store.dart';
@@ -37,7 +38,8 @@ class PhoneSkills {
   static final tools = [
     _tool('open_phone_app', 'Open an app installed on this phone (WhatsApp, Instagram, YouTube, camera, Spotify...).',
         {'name': _str('app name')}, ['name']),
-    _tool('find_contact', "Look up a person's phone number in the phone's contacts.", {'name': _str('contact name')},
+    _tool('find_contact', "Look up a person's phone number in the phone's contacts, when the user wants to know it. Calls and "
+        'messages find the person by themselves.', {'name': _str('the name as the user said it')},
         ['name']),
     _tool('read_notifications', "Read the phone's recent notifications, e.g. new WhatsApp or SMS messages.",
         {'app': _str('only this app, e.g. whatsapp, messages, gmail; empty = all')}),
@@ -115,7 +117,6 @@ class PhoneSkills {
     int? number(String k) => args[k] is num ? (args[k] as num).round() : int.tryParse(arg(k));
     return switch (name) {
       'open_phone_app' => openApp(arg('name')),
-      'find_contact' => findContact(arg('name')),
       'read_notifications' => readNotifications(arg('app')),
       'flashlight' => flashlight(args['on'] == true || arg('on') == 'true'),
       'phone_volume' => volume(number('level'), arg('action')),
@@ -156,21 +157,25 @@ class PhoneSkills {
   }
 
   // --- contacts --------------------------------------------------------------------------
-  static Future<Map<String, dynamic>> findContact(String name) async {
-    if (!(await Permission.contacts.request()).isGranted) {
-      return {'error': 'contacts permission is off; ask the user to allow it in Karen settings'};
-    }
-    final want = name.toLowerCase().trim();
-    final all = await FlutterContacts.getAll(properties: {ContactProperty.phone});
-    final words = want.split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
-    final matches = all
-        .where((c) => c.phones.isNotEmpty && words.every((w) => (c.displayName ?? '').toLowerCase().contains(w)))
-        .take(5)
-        .map((c) => {'name': c.displayName, 'numbers': c.phones.map((p) => p.number).toSet().toList()})
-        .toList();
-    if (matches.isEmpty) return {'error': "no contact named '$name' with a phone number"};
-    return {'contacts': matches};
+  /// Every contact, read anew each time so that one saved a minute ago is found. Null when Karen may not see them;
+  /// with [ask] she asks for the permission first.
+  static Future<List<SavedContact>?> contacts({bool ask = true}) async {
+    final allowed = ask ? await Permission.contacts.request() : await Permission.contacts.status;
+    if (!allowed.isGranted) return null;
+    return [
+      for (final c in await FlutterContacts.getAll(properties: {ContactProperty.phone}))
+        if ((c.displayName ?? '').trim().isNotEmpty)
+          SavedContact(c.displayName!, [
+            for (final p in c.phones)
+              SavedNumber(p.number, label: _label(p.label.label.name, p.label.customLabel), main: p.isPrimary ?? false),
+          ]),
+    ];
   }
+
+  /// "workMobile" as "work mobile".
+  static String _label(String name, String? own) => own != null && own.trim().isNotEmpty
+      ? own.trim()
+      : name.replaceAllMapped(RegExp('[A-Z]'), (m) => ' ${m.group(0)!.toLowerCase()}');
 
   // --- notifications ----------------------------------------------------------------------
   static const _share = MethodChannel('karen/share');
