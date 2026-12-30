@@ -208,6 +208,15 @@ void main() {
       expect(karen.reply, contains('compare the fees of the three colleges'));
     });
 
+    test('what she does before she could say so does not make her forget it', () async {
+      store.unfinished = 'compare the fees of the three colleges';
+      await karen.listen(); // for example started by a long-press, without her window
+      await karen.goToSleep();
+      await karen.sayWhatWasStopped();
+      expect(karen.reply, contains('compare the fees of the three colleges'));
+      expect(store.unfinished, isNull);
+    });
+
     test('a finished answer leaves nothing to say', () async {
       slow = Completer<void>();
       final turn = karen.ask('how is the weather');

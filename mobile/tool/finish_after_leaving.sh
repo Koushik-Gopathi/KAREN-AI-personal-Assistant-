@@ -97,7 +97,9 @@ if wanted swipe; then
 fi
 if wanted killed; then
   echo "== stopped by Android in the middle"
-  fresh ""; a shell input keyevent KEYCODE_HOME; sleep 4
+  fresh ""; left=$(date +%s); a shell input keyevent KEYCODE_HOME
+  for _ in $(seq 60); do state | grep -q '"unfinished"' && break; sleep 0.5; done
+  check "she noted what she was working on ($(($(date +%s) - left)) s after leaving; the emulator can be far slower than a phone)" 'state | grep -q "\"unfinished\""'
   a shell am force-stop $APP; : > "$LOG"
   a shell am start -W -n $APP/.MainActivity >/dev/null; wait_for "I was stopped" 180; sleep 12; sed 's/^/    /' "$LOG"
   check "opened again, she says what was stopped" 'said "voice: I was stopped before I finished"'

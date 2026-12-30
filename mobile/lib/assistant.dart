@@ -165,7 +165,8 @@ class Assistant extends ChangeNotifier {
   /// Nothing is being thought about or said any more: what was saved gets onto the phone, then Karen may be stopped.
   Future<void> _workOver() async {
     _asked = null;
-    if (Store.instance.unfinished != null) {
+    if (_marked) {
+      _marked = false;
       Store.instance.unfinished = null;
       unawaited(Store.instance.save());
     }
@@ -258,11 +259,14 @@ class Assistant extends ChangeNotifier {
 
   String? _asked; // the question being worked on, until its answer is over
 
+  bool _marked = false; // Store.unfinished is of now; otherwise it is from last time, and still has to be said
+
   /// Remembers what she is working on while the user is away, in case Android stops her before it is done.
   void _markUnfinished() {
     // of something shared, only what it is: "I shared the file "notes.txt". Its text:" and then all of it
     final question = _asked?.split('\n').first.trim().replaceFirst(RegExp(r'(\. Its text)?:$'), '');
     if (question == null || !(_offScreen || _leavingScreen)) return;
+    _marked = true;
     Store.instance.unfinished = question.length > 100 ? '${question.substring(0, 100).trimRight()}…' : question;
     unawaited(Store.instance.save());
   }
@@ -274,7 +278,8 @@ class Assistant extends ChangeNotifier {
     Diag.error('stopped before the last answer was finished');
     final gen = ++_gen;
     await mic.stop();
-    _setMode(OrbMode.speaking); // which also forgets it was unfinished, when she is done
+    _marked = true; // said now, so forgotten when she is done
+    _setMode(OrbMode.speaking);
     reply = 'I was stopped before I finished “$question”. Ask me again if you still need it.';
     notifyListeners();
     await _sayAloud(reply);
