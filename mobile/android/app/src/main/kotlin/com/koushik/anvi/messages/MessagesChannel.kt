@@ -9,6 +9,7 @@ import io.flutter.plugin.common.MethodChannel
  *
  * - `newMessages(afterId)` -> list of {id, app, chat, sender, text, postedAt, isGroup, mentionsUser, replyKey?}
  * - `chatsSeen()` -> chat names seen in the last 7 days
+ * - `peopleSeen()` -> list of {name, at}: whom the user has a WhatsApp chat with, no groups, seen in the last 7 days
  * - `chosenChats()` / `setChosenChats(list)`
  * - `forgetMessages()`
  * - `sendReply(replyKey, text)` -> {sent} or {error}

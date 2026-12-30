@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:anvi/message_tools.dart';
 import 'package:anvi/messages.dart';
+import 'package:anvi/people.dart';
 import 'package:anvi/phone_skills.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/planner_tools.dart';
@@ -23,6 +24,8 @@ class FakePhone implements MessageSource {
   Future<List<SavedMessage>> newMessages(int afterId) async => kept.where((m) => m.id > afterId).toList();
   @override
   Future<List<String>> chatsSeen() async => [];
+  @override
+  Future<List<RecentPerson>> peopleSeen() async => [];
   @override
   Future<List<String>> chosenChats() async => [];
   @override

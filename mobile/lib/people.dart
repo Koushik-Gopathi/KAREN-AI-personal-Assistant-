@@ -57,6 +57,8 @@ class SavedContact {
 
   bool has(String number) => numbers.any((n) => n.international == internationalNumber(number));
 
+  bool isCalled(String name) => _sameWords(this.name, name);
+
   /// Whether [other] is this person, perhaps read from the phone again, or with only one of the numbers.
   bool isSameAs(SavedContact other) => numbers.isEmpty || other.numbers.isEmpty
       ? _sameWords(name, other.name)
@@ -81,6 +83,37 @@ class SavedContact {
     final main = numbers.where((n) => n.main).firstOrNull;
     return main == null ? numbers : [main];
   }
+}
+
+/// Someone the user has a WhatsApp chat with, by the chat's name, or whom Karen called or messaged for them.
+class RecentPerson {
+  final String name;
+  final String number; // with the country code; '' for a chat, whose number only the contacts know
+  final DateTime at;
+  const RecentPerson(this.name, this.at, {this.number = ''});
+
+  bool get isChat => number.isEmpty;
+
+  Map<String, dynamic> toJson() => {'name': name, 'number': number, 'at': at.millisecondsSinceEpoch};
+  RecentPerson.fromJson(Map m)
+      : name = m['name'],
+        number = m['number'],
+        at = DateTime.fromMillisecondsSinceEpoch(m['at']);
+}
+
+/// The [contacts] who are among the [recent] people, the latest first.
+List<SavedContact> contactsOf(List<RecentPerson> recent, List<SavedContact> contacts) {
+  final byName = <String, List<SavedContact>>{}, byNumber = <String, List<SavedContact>>{};
+  for (final c in contacts) {
+    byName.putIfAbsent(_Word.joined(_words(c.name)).letters, () => []).add(c);
+    for (final n in c.numbers) {
+      byNumber.putIfAbsent(n.international, () => []).add(c);
+    }
+  }
+  return {
+    for (final r in [...recent]..sort((a, b) => b.at.compareTo(a.at)))
+      ...?(r.isChat ? byName[_Word.joined(_words(r.name)).letters] : byNumber[r.number]),
+  }.toList();
 }
 
 /// What the finder found.
@@ -108,11 +141,13 @@ class Several extends Found {
 
 class Nobody extends Found {}
 
-/// Who is meant by [called] among [contacts].
-Found findPerson(String called, List<SavedContact> contacts) {
+/// Who is meant by [called] among [contacts]. Those of them who are [recent], the latest first, come before the others,
+/// unless someone else fits the name better.
+Found findPerson(String called, List<SavedContact> contacts, {List<SavedContact> recent = const []}) {
   final said = _nameOnly(_words(called));
   if (said.isEmpty) return Nobody();
-  final people = [for (final c in contacts) (c, _words(c.name))]..removeWhere((p) => p.$2.isEmpty);
+  final met = {...recent};
+  final people = [for (final c in {...met, ...contacts}) (c, _words(c.name))]..removeWhere((p) => p.$2.isEmpty);
 
   List<SavedContact> where(bool Function(List<_Word> name) fits) => _onePerNumber([for (final (c, name) in people) if (fits(name)) c]);
   for (final full in [_words(called), said]) {
@@ -126,6 +161,9 @@ Found findPerson(String called, List<SavedContact> contacts) {
 
   final all = _Word.joined(said);
   final ways = <bool Function(List<_Word> name)>[
+    // how a heard name is spelled says little: a recent Nandan is meant by "Nandhan" too
+    if (met.isNotEmpty)
+      (name) => _each(said, name, (s, n) => s.sound == n.sound) && people.any((p) => identical(p.$2, name) && met.contains(p.$1)),
     (name) => _each(said, name, (s, n) => s.isSameAs(n)),
     (name) => _each(said, name, (s, n) => s.letters.length > 1 && n.letters.startsWith(s.letters)),
     (name) => _each(said, name, (s, n) => s.soundsLike(n)),
@@ -138,13 +176,17 @@ Found findPerson(String called, List<SavedContact> contacts) {
   for (final (i, fits) in ways.indexed) {
     final found = where(fits);
     if (found.isEmpty) continue;
-    final others = _onePerNumber([...found, for (final less in ways.skip(i + 1)) ...where(less)]).skip(found.length).toList();
-    if (found.length == 1) return Close(found.single, others);
     bool first(SavedContact c) => said.first.isNear(_words(c.name).first);
-    return Several([...found.where(first), ...found.where((c) => !first(c))], others);
+    List<SavedContact> firstNames(Iterable<SavedContact> these) => [...these.where(first), ...these.where((c) => !first(c))];
+    final known = firstNames(found.where((c) => met.any(c.isSameAs)));
+    final best = known.isEmpty ? firstNames(found) : known;
+    final others = _onePerNumber([
+      ...best, ...firstNames(found.where((c) => !best.contains(c))), for (final less in ways.skip(i + 1)) ...where(less), //
+    ]).skip(best.length).toList();
+    return best.length == 1 ? Close(best.single, others) : Several(best, others);
   }
   final stem = said.last.withoutEnding;
-  return stem == null ? Nobody() : findPerson([...said.take(said.length - 1), stem].map((w) => w.raw).join(' '), contacts);
+  return stem == null ? Nobody() : findPerson([...said.take(said.length - 1), stem].map((w) => w.raw).join(' '), contacts, recent: recent);
 }
 
 /// Whether the user [said] the whole of [name], letter for letter, or in the other script. With [anywhere] its words
@@ -216,13 +258,16 @@ class SomeoneCalled extends WhoAnswer {
   const SomeoneCalled(this.name, super.more);
 }
 
-/// Reads the user's answer to a question about [choices], which Karen asked in [karenSaid]; null when it doesn't say who.
-WhoAnswer? whoIsMeant(String said, List<SavedContact> choices, String karenSaid) {
+/// Reads the user's answer to a question about [choices], which Karen asked in [karenSaid] with the [message] for them;
+/// null when it doesn't say who.
+WhoAnswer? whoIsMeant(String said, List<SavedContact> choices, String karenSaid, {String message = ''}) {
   if (_justASecond.hasMatch(said)) return null;
   var words = [for (final part in said.split(RegExp(r'[,.;!?।]|\bbut\b', caseSensitive: false))) ..._withoutRejected(_words(part))];
   // "send it to the second one"
   if (words.isNotEmpty && _asking.contains(words.first.raw)) {
     final to = words.indexWhere((w) => w.raw == 'to');
+    final about = {'it', 'this', 'that', 'the', 'message', 'words', for (final w in _words(message)) w.raw};
+    if (to > 1 && words.sublist(1, to).any((w) => !about.contains(w.raw))) return null; // "send hello to Ravi" is a new request
     words = words.sublist(to < 0 ? 1 : to + 1);
   }
   // "the second one, tell him I'm late"

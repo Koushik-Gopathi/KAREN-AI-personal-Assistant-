@@ -143,8 +143,8 @@ class MessageGuard {
   }
 
   /// Reads the user's answer when Karen has just asked who is meant, and returns what the Brain is told about it; null
-  /// when it isn't an answer. The Brain doesn't see its own tool calls of the turn before, and the choice isn't left to it.
-  Future<String?> answer(int turn, String said, String karenSaid, Future<List<SavedContact>?> Function() contacts) async {
+  /// when it isn't an answer. [find] looks in the contacts. The Brain doesn't see its own tool calls of the turn before, and the choice isn't left to it.
+  Future<String?> answer(int turn, String said, String karenSaid, Future<Found> Function(String name) find) async {
     _forgetOld();
     final asked = _who;
     if (asked == null || asked.turn != turn - 1 || karenSaid.isEmpty) return null;
@@ -153,18 +153,22 @@ class MessageGuard {
       final yes = _answer(said, only.name, asked);
       if (yes != _Answer.no) return _settle(only, asked, turn, more: yes == _Answer.yesAndMore ? said : '');
     }
-    final words = _words(said).toSet();
+    final words = _words(said);
     // "call him" is no answer about a message, but something else to do
-    final other = asked.tool == 'call_number' ? words.any(_toWrite.contains) : asked.tool != lookUpTool && words.any(_toCall.contains);
-    switch (other ? null : whoIsMeant(said, asked.people, karenSaid)) {
+    final other = switch (asked.tool) {
+      'call_number' => words.any(_toWrite.contains),
+      lookUpTool => words.isNotEmpty && (_toCall.contains(words.first) || _toWrite.contains(words.first)) && !words.contains('it'),
+      _ => words.any(_toCall.contains),
+    };
+    final meant = other ? null : whoIsMeant(said, asked.people, karenSaid, message: asked.message);
+    switch (meant) {
       case ThisOne(:final person, :final more):
         return _settle(person, asked, turn, more: more);
       case AnotherOne(:final more):
         final next = asked.others.take(only == null ? shownAtOnce : 1).toList();
         return _askAnew(next, asked.others.skip(next.length).toList(), asked, turn, said, more: more);
       case SomeoneCalled(:final name, :final more):
-        final everyone = [for (final c in await contacts() ?? <SavedContact>[]) if (c.numbers.isNotEmpty) c];
-        final found = findPerson(name, everyone);
+        final found = await find(name);
         if (found case Exactly(:final person) when !asked.people.any(person.isSameAs)) {
           return _settle(person, asked, turn, more: more);
         }
@@ -185,7 +189,7 @@ class MessageGuard {
     }
     if (words.any(_not.contains)) {
       _notThem = (turn, asked.people);
-      _who = null;
+      if (meant == null) _who = null; // a plain no ends it; with a name in it, the words are kept for that one
     }
     return null;
   }
@@ -267,10 +271,11 @@ class MessageGuard {
   /// The words to keep while she asks who they are for, and whether they are the user's own: those the Brain gave, if they
   /// are a message at all, or those that were kept already.
   (String, bool) _worthKeeping(String message, int turn, String said, String karenSaid, String saying) {
-    final own = _isOwn(message, turn, said);
-    if (own || !_isNoMessage(message, said, karenSaid, saying)) return (message, own);
-    final before = _who;
-    return before != null && before.turn == turn - 1 ? (before.message, before.own) : ('', false);
+    final own = _isOwn(message, turn, said), none = !own && _isNoMessage(message, said, karenSaid, saying);
+    if (_who case final before? when before.turn == turn - 1 && !own && (none || _plain(message) == _plain(before.message))) {
+      return (before.message, before.own);
+    }
+    return none ? ('', false) : (message, own);
   }
 
   bool _isOwn(String message, int turn, String said) =>

@@ -7,13 +7,13 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.io.File
 
 /**
- * Kept messages, the chats seen (names only, for the last 7 days), the Chosen chats and the names the
+ * Kept messages, the chats and people seen (names only, for the last 7 days), the Chosen chats and the names the
  * user goes by, in a SQLite file under noBackupFilesDir, so none of it goes to cloud backup. Only the
  * `:messages` process opens it (the notification listener and [MessagesService]), so two processes never
  * write to it; both call it from [MessageWork]'s thread, never the main one.
  */
 class MessageStore private constructor(context: Context) : SQLiteOpenHelper(
-    context, File(context.noBackupFilesDir, "karen_messages.db").absolutePath, null, 2,
+    context, File(context.noBackupFilesDir, "karen_messages.db").absolutePath, null, 3,
 ) {
     companion object {
         /** At most this many chat names are remembered, the most recently seen. */
@@ -49,11 +49,17 @@ class MessageStore private constructor(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE TABLE chats_seen (name TEXT PRIMARY KEY, app TEXT NOT NULL, last_seen INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE chosen (name TEXT PRIMARY KEY)")
         createUserNames(db)
+        createPeopleSeen(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createUserNames(db)
+        if (oldVersion < 3) createPeopleSeen(db)
     }
+
+    /** Apart from chats_seen, which doesn't tell a person from a group, or from an email sender, of the same name. */
+    private fun createPeopleSeen(db: SQLiteDatabase) =
+        db.execSQL("CREATE TABLE people_seen (name TEXT PRIMARY KEY, last_seen INTEGER NOT NULL)")
 
     private fun createUserNames(db: SQLiteDatabase) = db.execSQL("CREATE TABLE user_names (name TEXT PRIMARY KEY)")
 
@@ -94,16 +100,25 @@ class MessageStore private constructor(context: Context) : SQLiteOpenHelper(
         writableDatabase.insertWithOnConflict("chats_seen", null, row, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    /** Deletes messages posted before [cutoff], and chat names not seen since then (keeping at most [MAX_CHATS_SEEN]). */
+    /** The person of a WhatsApp chat with one person. */
+    @Synchronized
+    fun recordPersonSeen(name: String, at: Long) {
+        val row = ContentValues().apply {
+            put("name", name)
+            put("last_seen", at)
+        }
+        writableDatabase.insertWithOnConflict("people_seen", null, row, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /** Deletes messages posted before [cutoff], and names not seen since then (keeping at most [MAX_CHATS_SEEN] of each kind). */
     @Synchronized
     fun prune(cutoff: Long) {
         val db = writableDatabase
         db.delete("messages", "posted_at < ?", arrayOf(cutoff.toString()))
-        db.delete("chats_seen", "last_seen < ?", arrayOf(cutoff.toString()))
-        db.execSQL(
-            "DELETE FROM chats_seen WHERE name NOT IN " +
-                "(SELECT name FROM chats_seen ORDER BY last_seen DESC LIMIT $MAX_CHATS_SEEN)",
-        )
+        for (names in listOf("chats_seen", "people_seen")) {
+            db.delete(names, "last_seen < ?", arrayOf(cutoff.toString()))
+            db.execSQL("DELETE FROM $names WHERE name NOT IN (SELECT name FROM $names ORDER BY last_seen DESC LIMIT $MAX_CHATS_SEEN)")
+        }
     }
 
     /** Messages stored after [afterId], oldest first, as the channel sends them. */
@@ -140,6 +155,13 @@ class MessageStore private constructor(context: Context) : SQLiteOpenHelper(
             generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList()
         }
 
+    /** The people of WhatsApp chats seen, newest first, as the channel sends them. */
+    @Synchronized
+    fun peopleSeen(): List<Map<String, Any>> =
+        readableDatabase.rawQuery("SELECT name, last_seen FROM people_seen ORDER BY last_seen DESC", null).use { c ->
+            generateSequence { if (c.moveToNext()) mapOf<String, Any>("name" to c.getString(0), "at" to c.getLong(1)) else null }.toList()
+        }
+
     @Synchronized
     fun chosen(): List<String> =
         readableDatabase.rawQuery("SELECT name FROM chosen ORDER BY name", null).use { c ->
@@ -170,11 +192,12 @@ class MessageStore private constructor(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    /** "Forget my messages": every kept message, and the names of the chats seen. */
+    /** "Forget my messages": every kept message, and the names of the chats and people seen. */
     @Synchronized
     fun forgetMessages() {
         writableDatabase.delete("messages", null, null)
         writableDatabase.delete("chats_seen", null, null)
+        writableDatabase.delete("people_seen", null, null)
     }
 
     @Synchronized

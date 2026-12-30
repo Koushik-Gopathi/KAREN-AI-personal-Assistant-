@@ -151,7 +151,22 @@ class Tools {
 
   /// What the Brain should do now if the user just answered Karen's question about the person: go on with the one they
   /// mean, or ask about the next.
-  Future<String?> goOn(int turn, String said, String lastReply) => _guard.answer(turn, said, lastReply, () => contacts(ask: false));
+  Future<String?> goOn(int turn, String said, String lastReply) => _guard.answer(turn, said, lastReply, (name) async {
+        final everyone = [for (final c in await contacts(ask: false) ?? <SavedContact>[]) if (c.numbers.isNotEmpty) c];
+        return findPerson(name, everyone, recent: contactsOf(await _recent(), everyone));
+      });
+
+  /// Whom the user wrote with or called lately, by name: from notifications, where they are allowed, and what Karen
+  /// opened for them. No message is read for this.
+  static Future<List<RecentPerson>> _recent() async {
+    var chats = const <RecentPerson>[];
+    try {
+      chats = await MessageTools.source.peopleSeen().timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // without them she looks in the contacts only
+    }
+    return [...chats, ...Store.instance.contacted];
+  }
 
   /// The phone's contacts, or null when Karen may not see them; with [ask] she asks for that. Tests swap in a fake.
   static Future<List<SavedContact>?> Function({bool ask}) contacts = PhoneSkills.contacts;
@@ -219,6 +234,9 @@ class Tools {
               : name == 'send_sms'
                   ? await PhoneActions.sms(person.dial, words)
                   : await PhoneActions.whatsapp(person.number, words);
+          if (person.contact != null && result['error'] == null) {
+            Store.instance.hasContacted(RecentPerson(person.name, DateTime.now(), number: person.number));
+          }
           return {...result, if (person.name.isNotEmpty) 'contact': person.name};
         case 'set_alarm':
           return await PhoneActions.alarm(number('hour'), number('minute'), arg('label'));
@@ -339,25 +357,39 @@ class Tools {
       }
       final notThem = _guard.notThem(turn); // the user has just said no to them
       final reachable = [for (final c in everyone) if (c.numbers.isNotEmpty && !notThem.any(c.isSameAs)) c];
+      final lately = await _recent(), recent = contactsOf(lately, reachable);
       Found found;
       if (_guard.offered(called, turn) case final one?) {
         // one of those she read out, but the user's answer didn't clearly say so
         found = Close(one);
         called = '';
       } else {
-        found = findPerson(called, reachable);
+        found = findPerson(called, reachable, recent: recent);
         if (found case Exactly(:final person) when !saidWholeName(person.name, all)) {
           // the full name is the Brain's, not the user's
           final part = partSaid(called, all);
-          found = part.isEmpty ? Close(person) : findPerson(part, reachable);
+          found = part.isEmpty ? Close(person) : findPerson(part, reachable, recent: recent);
           called = part;
         }
       }
-      Diag.personSearch = '${reachable.length} contacts with a number, ${switch (found) {
+      // a chat with someone who isn't in the contacts
+      final unsaved = switch (found) {
+        Exactly() => null,
+        _ => switch (findPerson(called, [
+            for (final p in lately)
+              if (p.isChat && !everyone.any((c) => c.isCalled(p.name))) SavedContact(p.name, const []),
+          ])) {
+            Exactly(:final person) when saidWholeName(person.name, all) => person.name,
+            Exactly(:final person) || Close(:final person) when found is Nobody => person.name,
+            _ => null,
+          },
+      };
+      if (unsaved != null) found = Nobody();
+      Diag.personSearch = '${reachable.length} contacts with a number${recent.isEmpty ? '' : ' (${recent.length} recent)'}, ${switch (found) {
         Exactly() => 'full name found',
         Close() => 'one is close, so I ask',
         Several(:final people) => '${people.length} fit, so I ask',
-        Nobody() => 'nobody is close',
+        Nobody() => unsaved == null ? 'nobody is close' : 'only a chat is, without a contact',
       }}';
       switch (found) {
         case Exactly(:final person):
@@ -373,6 +405,7 @@ class Tools {
           _guard.askedForName(called: called, tool: tool, turn: turn, said: userText, karenSaid: lastReply, message: message, saying: saying);
           return tell({
             'error': switch (without) {
+              _ when unsaved != null => "the user has a WhatsApp chat with $unsaved, but $unsaved isn't saved in the contacts, so you have no number",
               Exactly(:final person) || Close(:final person) => '${person.name} is in the contacts, but without a phone number',
               _ when notThem.isNotEmpty => "nobody else in the contacts has a name like '$called'",
               _ => "nobody in the contacts has a name like '$called'",

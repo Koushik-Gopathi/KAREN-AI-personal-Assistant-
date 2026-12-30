@@ -6,6 +6,8 @@ library;
 
 import 'package:flutter/services.dart';
 
+import 'people.dart';
+
 /// A tool result that repeats words from the user's messages or notifications lists them under this key. The
 /// Brain takes it out, and from then on the conversation only goes to Brains that may see such words.
 const messageWords = '_message_words';
@@ -69,6 +71,9 @@ abstract class MessageSource {
   /// Names of chats and email senders seen in notifications (names only).
   Future<List<String>> chatsSeen();
 
+  /// The people the user has a WhatsApp chat with, seen in notifications in the last 7 days: names only, no groups.
+  Future<List<RecentPerson>> peopleSeen();
+
   Future<List<String>> chosenChats();
   Future<void> setChosenChats(List<String> chats);
 
@@ -94,6 +99,13 @@ class ChannelMessageSource implements MessageSource {
 
   @override
   Future<List<String>> chatsSeen() async => [for (final c in await _channel.invokeListMethod<Object?>('chatsSeen') ?? []) '$c'];
+
+  @override
+  Future<List<RecentPerson>> peopleSeen() async => [
+        for (final p in await _channel.invokeListMethod<Object?>('peopleSeen') ?? [])
+          if (p case {'name': final String name, 'at': final num at})
+            RecentPerson(name, DateTime.fromMillisecondsSinceEpoch(at.toInt())),
+      ];
 
   @override
   Future<List<String>> chosenChats() async =>
