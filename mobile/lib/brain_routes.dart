@@ -18,6 +18,18 @@ class BrainRoute {
   bool get paid => !onGroq && !keepsWords;
   String get service => onGroq ? 'Groq' : 'OpenRouter';
 
+  static const _spoken = {
+    'openai/gpt-oss-120b': ('Groq', 'the free one'),
+    'openai/gpt-oss-20b': ("Groq's smaller model", 'also free'),
+    'google/gemma-4-26b-a4b-it:free': ('Gemma', 'a free one on OpenRouter'),
+    'anthropic/claude-haiku-5.5': ('Claude Haiku', 'the paid one'),
+    'google/gemini-3.1-flash-lite': ('Gemini', 'another paid one'),
+  };
+
+  /// As Karen says it: "Groq", and with what it costs, "Groq, the free one".
+  String get shortName => _spoken[model]?.$1 ?? 'a model on $service';
+  String get name => '$shortName, ${_spoken[model]?.$2 ?? (paid ? 'a paid one' : 'a free one')}';
+
   /// Claude Haiku 5.5 takes no temperature, and thinks before it answers unless told not to. Karen's answers
   /// are short, and thinking would use up the room for them.
   Map<String, dynamic> settings(double temperature) => model.startsWith('anthropic/')
@@ -26,6 +38,27 @@ class BrainRoute {
 
   @override
   String toString() => '$service ${model.split('/').last}';
+}
+
+/// The Brain that gave an answer, and why it was that one.
+class Answerer {
+  final BrainRoute route;
+
+  /// Goes on from "because ...". About Brains only: never anything the user or a message said.
+  final String why;
+  const Answerer(this.route, this.why);
+
+  @override
+  String toString() => '${route.name}, because $why';
+
+  Map<String, dynamic> toJson() => {'provider': route.provider, 'model': route.model, 'why': why};
+
+  /// Null when it is missing or damaged: the turn it belongs to is still good.
+  static Answerer? fromJson(Object? json) => switch (json) {
+        {'provider': final String provider, 'model': final String model, 'why': final String why} =>
+          Answerer(BrainRoute(provider, model), why),
+        _ => null,
+      };
 }
 
 enum Trouble {
@@ -48,6 +81,18 @@ enum Trouble {
         credit => 'your $service credit is finished',
         key => '$service rejected the key on this phone',
         gone => '$service no longer has the model I use',
+      };
+
+  /// Why [brain] didn't give an earlier answer, for the Brain to tell the user.
+  String then(String brain) => switch (this) {
+        busy => '$brain was busy',
+        down => "$brain wasn't working",
+        unreachable => "$brain couldn't be reached",
+        refused => "$brain couldn't take that question",
+        dayLimit => "today's free limit of $brain was used up",
+        credit => "the user's OpenRouter credit was finished",
+        key => 'the key for $brain was rejected',
+        gone => '$brain was no longer offered',
       };
 }
 

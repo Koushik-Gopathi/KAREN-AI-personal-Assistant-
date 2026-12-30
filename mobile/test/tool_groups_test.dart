@@ -139,6 +139,13 @@ const typical = <String, List<String>>{
     'keep listening in the background', 'stop listening when the screen is off', 'బ్యాక్‌గ్రౌండ్‌లో వింటూ ఉండు', //
     'बैकग्राउंड में सुनते रहो', 'background lo vintu undu', 'background mein sunte raho',
   ],
+  'choose_brain': [
+    'which brain are you using', 'use smart mix', 'stay on Groq', 'why did you change your brain', 'which AI are you',
+    'why did you switch', 'are you ChatGPT', 'use the paid one', 'go back to the free one', 'stay on grok', 'use Claude', //
+    'what model are you running on', 'which brian are you using', 'change your brain to Haiku',
+    'నువ్వు ఏ బ్రెయిన్ వాడుతున్నావు', 'స్మార్ట్ మిక్స్ వాడు', 'तुम कौन सा ब्रेन इस्तेमाल कर रही हो', 'ग्रोक पर रहो',
+    'ye brain vaadutunnav', 'kaun sa brain use kar rahi ho', 'smart mix pe jao',
+  ],
   'open_phone_settings': [
     'open wifi settings', 'turn on bluetooth', 'turn off why fi', 'switch on mobile data', 'increase the brightness', 'hotspot on', //
     'వైఫై ఆన్ చెయ్', 'బ్లూటూత్ సెట్టింగ్స్ తెరువు', 'वाईफाई चालू करो', 'ब्लूटूथ बंद करो', 'wifi on chey', 'wifi chalu karo',

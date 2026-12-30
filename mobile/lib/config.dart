@@ -27,24 +27,28 @@ class AnviConfig {
   static const brains = {
     'groq': {
       'label': 'Groq (free)',
+      'spoken': 'Groq, the free one',
       'url': 'https://api.groq.com/openai/v1/chat/completions',
       'models': ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
       'vision': 'qwen/qwen3.8-27b',
     },
     'openrouter_free': {
       'label': 'OpenRouter (free models)',
+      'spoken': 'the free models on OpenRouter',
       'url': 'https://openrouter.ai/api/v1/chat/completions',
       'models': ['google/gemma-4-26b-a4b-it:free'],
       'vision': 'google/gemma-4-26b-a4b-it:free',
     },
     'mix': {
       'label': 'Smart mix (free chat, Haiku for work)',
+      'spoken': 'Smart mix, free Groq for talk and paid Claude Haiku for work',
       'url': 'https://openrouter.ai/api/v1/chat/completions',
       'models': <String>[], // chosen per request by turnModels()
       'vision': 'qwen/qwen3.8-27b',
     },
     'openrouter': {
       'label': 'OpenRouter (paid, best)',
+      'spoken': 'Claude Haiku, the paid one',
       'url': 'https://openrouter.ai/api/v1/chat/completions',
       'models': ['anthropic/claude-haiku-5.5', 'google/gemini-3.1-flash-lite'],
       'vision': 'google/gemini-3.1-flash-lite',

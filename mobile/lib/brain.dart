@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'dart:io' show SocketException, HandshakeException;
 
 import 'brain_routes.dart';
+import 'brain_tools.dart';
 import 'chat_tools.dart';
 import 'chats.dart';
 import 'config.dart';
@@ -69,8 +70,10 @@ class Brain {
   static const _chatRoom = 2400; // characters of the Chat that go with a question
   late final _rests = RouteRests(cfg);
 
-  /// The route that gave the last answer, once it has begun.
-  BrainRoute? answeredBy;
+  /// The Brain that gave the last answer, once it has begun.
+  Answerer? answeredBy;
+
+  final _answers = <Answerer>[]; // the finished ones since the app opened, the newest last
 
   bool _creditGone = false; // found out, and still to be said if it wasn't yet
 
@@ -490,7 +493,7 @@ class Brain {
         _creditSaid(true);
         // not part of the answer that is kept, or later answers would repeat it
         yield TextDelta('${finalText.trimRight().endsWith('```') ? '\n' : ' '}By the way, your OpenRouter credit is finished, '
-            'so I answered with ${answeredBy!.onGroq ? 'free Groq' : 'a free OpenRouter model'}.');
+            'so I answered with ${answeredBy!.route.onGroq ? 'free Groq' : 'a free OpenRouter model'}.');
       }
       await Store.instance.settled;
       if (Store.instance.takeNotSaved() case final problem?) {
@@ -509,6 +512,11 @@ class Brain {
           ..karen = "I read you your messages. I don't keep their words here.";
       } else {
         turn.karen = answer;
+      }
+      if (me.by case final by? when answer.isNotEmpty) {
+        turn.by = by;
+        _answers.add(by);
+        if (_answers.length > 50) _answers.removeAt(0);
       }
       me.closed = true;
       _keep(chat, turn, moved);
@@ -591,14 +599,20 @@ class Brain {
         }
       }
 
+      final passed = <(BrainRoute, Trouble)>[];
       for (final route in routes) {
-        if (unreachable.contains(route.service) || _rests.of(route, now(), private: private) != null) continue;
+        if (_rests.of(route, now(), private: private) case final rest?) {
+          passed.add((route, rest.trouble));
+          continue;
+        }
+        if (unreachable.contains(route.service)) continue;
+        final by = Answerer(route, _why(passed, private, wantsAction));
         var begun = false; // from here on it is never started again on another route
         try {
-          await for (final delta in _stream(msgs, useTools, route, private)) {
+          await for (final delta in _stream(_withBrainFacts(msgs, by), useTools, route, private)) {
             if (!begun && _isAnswer(delta)) {
               begun = true;
-              answeredBy = route;
+              answeredBy = turn.by = by;
               if (unreachable.isNotEmpty) restUnreachable();
               if (route.paid) _creditSaid(false);
             }
@@ -610,6 +624,7 @@ class Brain {
           Diag.error('Brain: $route, ${e.trouble.name}${e.status == 0 ? '' : ' (${e.status})'}, '
               'about ${_estimate(msgs)} tokens with ${_groups.map((g) => g.name).join(', ')} tools');
           _rests.add(route, e, private: private);
+          passed.add((route, e.trouble));
           if (e.missingTool case final name?) _groups.addAll({?ToolGroup.of(name)});
           if (e.trouble == Trouble.credit) _creditGone = true;
           if (begun) throw AnviError('${route.service} stopped in the middle of the answer. Please ask again.');
@@ -617,6 +632,7 @@ class Brain {
           if (!_isNetworkError(e)) rethrow;
           if (begun) throw AnviError('The connection dropped in the middle of the answer. Please ask again.');
           unreachable.add(route.service);
+          passed.add((route, Trouble.unreachable));
         }
       }
       if (unreachable.isNotEmpty && !online) {
@@ -645,6 +661,32 @@ class Brain {
       }
     }
     throw AnviError(_whyNobody(routes, private));
+  }
+
+  /// Why a question goes to the route after those [passed] over: what was wrong with them, or the user's choice.
+  String _why(List<(BrainRoute, Trouble)> passed, bool private, bool wantsAction) {
+    if (passed.isNotEmpty) {
+      final first = <String, String>{}; // one reason for each service
+      for (final (route, trouble) in passed) {
+        first[route.service] ??= trouble.then(route.shortName);
+      }
+      return first.values.toSet().join(' and ');
+    }
+    if (cfg.brainName != Store.instance.brain) return 'there is no OpenRouter key on this phone';
+    return switch (cfg.brainName) {
+      'mix' when !private => 'Smart mix uses it for ${wantsAction ? 'work' : 'talk'}',
+      'groq' => 'the user chose it',
+      _ when private => 'this Chat has private words, which go to Groq first',
+      _ => 'the user chose it',
+    };
+  }
+
+  /// [msgs] with who answers this and who answered before added to the facts, when the question may be about that.
+  List<Map<String, dynamic>> _withBrainFacts(List<Map<String, dynamic>> msgs, Answerer by) {
+    final facts = msgs.lastIndexWhere((m) => m['role'] == 'user') - 1;
+    if (!_groups.contains(ToolGroup.brain) || facts < 1 || msgs[facts]['role'] != 'system') return msgs;
+    final earlier = _answers.isNotEmpty ? _answers : [for (final t in _chats.open.turns) ?t.by];
+    return [...msgs]..[facts] = {'role': 'system', 'content': '${msgs[facts]['content']}${BrainTools.facts(by, earlier)}'};
   }
 
   /// The route that is ready again first, and why it rests (null when it is ready now).
@@ -774,6 +816,9 @@ class _TurnState {
 
   /// The conversation holds private words, so it only goes to Brains that may see them.
   bool private;
+
+  /// The Brain that answers it.
+  Answerer? by;
   _TurnState(this.turn, this.private);
   bool closed = false;
   bool cancelled = false;

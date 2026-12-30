@@ -185,6 +185,19 @@ enum ToolGroup {
     hindi: 'चैट|बातचीत|पहले|कल|पूछा|बात की|बात हुई|बातें',
   ),
 
+  /// Also brings the facts about who answered: see BrainTools.facts.
+  brain(
+    'which Brain (AI) you are and why it changed, changing it',
+    {'choose_brain'},
+    latin: r"brains?|(?:which|what|whose|your|switch|change|use|using|another|better|free|paid) (?:\w+ )?"
+        r"(?:brian|bran|models?|ai|llm)|(?:free|paid) (?:one|version)|groq|grok|grock|crock|open ?router|haiku|claude|"
+        r"gemma|(?:are|is) you \w*gemini|smart ?mi(?:x|cks|cs)|chat ?gpt|gpt|open ?ai|(?:run|running|powered|based) (?:on|by)|"
+        r"powers you|why (?:did|do|have|are|were) you (?:\w+ )?(?:chang\w*|switch\w*|shift\w*|mov\w*)|"
+        r"why (?:the|this) (?:change|switch)",
+    telugu: 'బ్రెయిన|బ్రైన|గ్రోక|గ్రాక|స్మార్ట్ ?మిక్స|ఏఐ మోడల|క్లాడ|హైకూ|ఓపెన్ ?రౌటర',
+    hindi: 'ब्रेन|ग्रोक|ग्रॉक|स्मार्ट ?मिक्स|एआई मॉडल|क्लॉड|हाइकू|ओपन ?राउटर',
+  ),
+
   /// The laptop's own tools, which it sends itself: see PcBridge.
   laptop(
     "everything on the user's laptop",
