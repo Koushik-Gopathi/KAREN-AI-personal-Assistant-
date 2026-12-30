@@ -178,6 +178,10 @@ const typical = <String, List<String>>{
     'how is the weather', 'will it rain today', 'do I need an umbrella', 'whether in Hyderabad', 'is it hot outside', //
     'ఈరోజు వాతావరణం ఎలా ఉంది', 'వర్షం పడుతుందా', 'आज मौसम कैसा है', 'बारिश होगी क्या', 'vatavaranam ela undi', 'aaj mausam kaisa hai',
   ],
+  'set_city': [
+    "I'm in Hyderabad", 'no, I live in Vizag', 'i am now in Chennai', 'my city is Vellore', 'we moved to Pune, I stay in Pune now', //
+    'నేను హైదరాబాద్‌లో ఉన్నాను', 'मैं दिल्ली में हूँ', 'nenu Hyderabad lo unnanu', 'main Delhi mein hoon', 'main Pune me rehta hu',
+  ],
   'daily_briefing': [
     'good morning', 'brief me', "what's my day like", 'గుడ్ మార్నింగ్', 'नमस्ते, मेरा दिन कैसा है', 'aaj mera din kaisa hai',
   ],
