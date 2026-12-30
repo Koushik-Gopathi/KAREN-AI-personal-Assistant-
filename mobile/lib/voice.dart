@@ -460,15 +460,19 @@ class PhoneSpeaker implements Speaker {
     try {
       await _player.play(BytesSource(mp3, mimeType: 'audio/mpeg')).timeout(startWait * 2);
       var at = Duration.zero;
-      final still = Stopwatch()..start();
-      watch = Timer.periodic(startWait ~/ 8, (_) async {
+      var movedAt = 0; // the timer's tick at which the position last moved
+      final interval = startWait ~/ 8;
+      watch = Timer.periodic(interval, (timer) async {
         final now = await _player.getCurrentPosition().catchError((_) => null) ?? Duration.zero;
         if (now > at) {
           at = now;
-          still.reset();
-        } else if (at == Duration.zero && still.elapsed >= startWait) {
+          movedAt = timer.tick;
+          return;
+        }
+        final still = interval * (timer.tick - movedAt);
+        if (at == Duration.zero && still >= startWait) {
           fail(AnviError("the phone didn't let me use the speaker"));
-        } else if (at > Duration.zero && still.elapsed >= stallWait) {
+        } else if (at > Duration.zero && still >= stallWait) {
           _player.stop().catchError((_) {}); // or it resumes by itself when the other app is done
           finish(false);
         }
