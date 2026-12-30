@@ -133,7 +133,12 @@ class Assistant extends ChangeNotifier {
   String get status {
     if (error != null) return error!;
     return switch (mode) {
-      OrbMode.sleep => passive ? 'say “${Store.instance.wakeWord}” to wake' : 'tap to wake',
+      OrbMode.sleep => !passive
+          ? 'tap to wake'
+          : switch (deepgram.wakeTrouble) {
+              null => 'say “${Store.instance.wakeWord}” to wake',
+              final trouble => "can't hear “${Store.instance.wakeWord}”: ${trouble.reason}",
+            },
       OrbMode.listening => 'listening...',
       OrbMode.thinking => detail.isNotEmpty ? '${detail.replaceAll(RegExp(r'\.+$'), '')}...' : 'thinking...',
       OrbMode.speaking => 'speaking...',
@@ -141,7 +146,7 @@ class Assistant extends ChangeNotifier {
   }
 
   String get hint => switch (mode) {
-        OrbMode.sleep => passive ? 'or tap the orb' : 'tap the orb',
+        OrbMode.sleep => passive && deepgram.wakeTrouble == null ? 'or tap the orb' : 'tap the orb',
         OrbMode.listening => 'speak naturally · say “${Store.instance.wakeWord}” to sleep',
         OrbMode.thinking => 'tap to cancel',
         OrbMode.speaking => 'tap to interrupt',
@@ -184,18 +189,26 @@ class Assistant extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The newest thing heard while a check was under way, checked next.
+  (Uint8List wav, int gen)? _nextWake;
+
   Future<void> _onWakeCandidate(Uint8List wav) async {
-    if (awake || _checkingWake) return;
+    if (awake) return;
+    _nextWake = (wav, _gen);
+    if (_checkingWake) return;
     _checkingWake = true;
-    try {
-      final text = await deepgram.transcribe(wav, wake: true);
-      final request = wakeRequest(text, onScreen: !_offScreen);
-      if (!awake && request != null) await wakeUp(request);
-    } catch (_) {
-      // offline for a moment: keep listening
-    } finally {
-      _checkingWake = false;
+    for (var next = _nextWake; next != null; next = _nextWake) {
+      _nextWake = null;
+      final (wav, gen) = next;
+      if (awake || gen != _gen) continue; // something else has happened since it was said
+      final text = await deepgram.wakeCheck(wav);
+      notifyListeners(); // it may have changed the status line
+      if (awake || gen != _gen) continue;
+      final request = text == null ? null : wakeRequest(text, onScreen: !_offScreen);
+      // not waited for: she may be asleep again, and listening, before that request is over
+      if (request != null) unawaited(wakeUp(request).catchError((Object e) => Diag.error('waking up: $e')));
     }
+    _checkingWake = false;
   }
 
   Future<void> wakeUp([String request = '']) async {

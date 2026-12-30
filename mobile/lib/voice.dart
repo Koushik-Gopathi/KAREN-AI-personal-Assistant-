@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:collection' show Queue;
-import 'dart:io' show SocketException;
+import 'dart:io' show IOException, SocketException;
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -21,6 +21,31 @@ class AnviError implements Exception {
   AnviError(this.message);
   @override
   String toString() => message;
+}
+
+/// Why what was said couldn't be checked, in words for the status line.
+enum HearingTrouble {
+  offline('no internet'),
+  slow('the internet is too slow'),
+  service("the speech service isn't answering"),
+  key("the speech service's key was rejected"),
+  credit("the speech service's credit is finished");
+
+  final String reason;
+  const HearingTrouble(this.reason);
+
+  factory HearingTrouble.ofStatus(int code) => switch (code) {
+        401 || 403 => key,
+        402 => credit,
+        408 || 422 => slow, // the recording didn't get there in time, or only part of it
+        _ => service,
+      };
+
+  factory HearingTrouble.ofError(Object e) => switch (e) {
+        TimeoutException() => slow,
+        http.ClientException() || IOException() => offline,
+        _ => service,
+      };
 }
 
 // ---------------------------------------------------------------------------
@@ -50,23 +75,61 @@ class Deepgram {
     }
   }
 
-  /// English (and the wake word) via Deepgram; Telugu/Hindi/any language via Groq Whisper.
-  Future<String> transcribe(Uint8List wav, {bool wake = false}) async {
+  /// How long a check for the wake word may take. Whoever says "Karen" and sees nothing happen says it again.
+  static const wakeLimit = Duration(seconds: 5);
+
+  /// What was said near a sleeping Karen, or null when the check failed. One quick try, always in English: a
+  /// late answer is of no use, and something newer may be waiting.
+  Future<String?> wakeCheck(Uint8List wav) async {
+    final giveUp = Completer<void>();
     final watch = Stopwatch()..start();
-    final text = await _transcribe(wav, wake: wake);
-    if (wake) {
+    var slow = false;
+    final slowly = Timer(const Duration(seconds: 2), () => slow = true);
+    try {
+      final req = http.AbortableRequest('POST', _listenUri, abortTrigger: giveUp.future)
+        ..headers.addAll(_listenHeaders)
+        ..bodyBytes = wav;
+      final r = await client.send(req).then(http.Response.fromStream).timeout(wakeLimit);
+      if (r.statusCode != 200) return _wakeFailed(HearingTrouble.ofStatus(r.statusCode), '${r.statusCode}');
+      final text = _transcript(r);
+      _checksFailed = 0;
+      Diag.wakeChecks.worked(words: text.isNotEmpty, slowMs: slow ? watch.elapsedMilliseconds : null);
       if (text.isNotEmpty) Diag.wakeHeard = text;
-    } else {
-      Diag.sttMs = watch.elapsedMilliseconds;
-      Diag.heard = text.isEmpty ? '(nothing — noise?)' : text;
-      Diag.heardAt = DateTime.now();
+      return text;
+    } catch (e) {
+      giveUp.complete(); // or what is left of it still takes up a slow connection
+      return _wakeFailed(HearingTrouble.ofError(e),
+          e is TimeoutException ? 'no answer in ${wakeLimit.inSeconds} s' : '${e.runtimeType}');
+    } finally {
+      slowly.cancel();
     }
+  }
+
+  int _checksFailed = 0; // in a row
+  HearingTrouble? _lastTrouble;
+
+  /// Why a sleeping Karen can't hear her name, once two checks in a row have failed. One failure can be chance.
+  HearingTrouble? get wakeTrouble => _checksFailed >= 2 ? _lastTrouble : null;
+
+  Null _wakeFailed(HearingTrouble trouble, String detail) {
+    _checksFailed++;
+    _lastTrouble = trouble;
+    Diag.wakeChecks.failed('${trouble.reason} ($detail)');
+  }
+
+  /// English via Deepgram; Telugu/Hindi/any language via Groq Whisper.
+  Future<String> transcribe(Uint8List wav) async {
+    final watch = Stopwatch()..start();
+    final text = await _transcribe(wav);
+    Diag.sttMs = watch.elapsedMilliseconds;
+    Diag.heard = text.isEmpty ? '(nothing — noise?)' : text;
+    Diag.heardAt = DateTime.now();
     return text;
   }
 
-  Future<String> _transcribe(Uint8List wav, {bool wake = false}) async {
+  Future<String> _transcribe(Uint8List wav) async {
     final store = Store.instance;
-    if (!wake && store.language != 'english') {
+    if (store.language != 'english') {
       final r = await _withRetry(() async {
         final req = http.MultipartRequest('POST', Uri.parse('https://api.groq.com/openai/v1/audio/transcriptions'))
           ..headers['Authorization'] = 'Bearer ${cfg.groqKey}'
@@ -81,18 +144,24 @@ class Deepgram {
       if (r.statusCode != 200) throw AnviError('speech-to-text failed (${r.statusCode})');
       return '${jsonDecode(utf8.decode(r.bodyBytes))['text'] ?? ''}'.trim();
     }
-    final params = {
-      'model': cfg.sttModel,
-      'language': cfg.sttLanguage,
-      'smart_format': 'true',
-      'punctuate': 'true',
-      if (cfg.sttModel.startsWith('nova-3')) 'keyterm': store.wakeWord,
-    };
-    final r = await _withRetry(() => client
-        .post(Uri.https('api.deepgram.com', '/v1/listen', params),
-            headers: {'Authorization': 'Token ${cfg.deepgramKey}', 'Content-Type': 'audio/wav'}, body: wav)
-        .timeout(const Duration(seconds: 30)));
+    final r = await _withRetry(() =>
+        client.post(_listenUri, headers: _listenHeaders, body: wav).timeout(const Duration(seconds: 30)));
     if (r.statusCode != 200) throw AnviError('speech-to-text failed (${r.statusCode})');
+    _checksFailed = 0; // the same service, so it can hear her name again too
+    return _transcript(r);
+  }
+
+  Uri get _listenUri => Uri.https('api.deepgram.com', '/v1/listen', {
+        'model': cfg.sttModel,
+        'language': cfg.sttLanguage,
+        'smart_format': 'true',
+        'punctuate': 'true',
+        if (cfg.sttModel.startsWith('nova-3')) 'keyterm': Store.instance.wakeWord,
+      });
+  Map<String, String> get _listenHeaders =>
+      {'Authorization': 'Token ${cfg.deepgramKey}', 'Content-Type': 'audio/wav'};
+
+  static String _transcript(http.Response r) {
     final data = jsonDecode(utf8.decode(r.bodyBytes));
     return '${data['results']?['channels']?[0]?['alternatives']?[0]?['transcript'] ?? ''}'.trim();
   }
