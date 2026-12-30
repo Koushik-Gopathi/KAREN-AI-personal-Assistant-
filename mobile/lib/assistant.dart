@@ -188,8 +188,8 @@ class Assistant extends ChangeNotifier {
     if (awake || _checkingWake) return;
     _checkingWake = true;
     try {
-      final text = await deepgram.transcribe(wav, wake: true);
-      final request = wakeRequest(text, onScreen: !_offScreen);
+      final text = await deepgram.wakeCheck(wav);
+      final request = text == null ? null : wakeRequest(text, onScreen: !_offScreen);
       if (!awake && request != null) await wakeUp(request);
     } catch (_) {
       // offline for a moment: keep listening
