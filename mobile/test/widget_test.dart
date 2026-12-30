@@ -13,6 +13,17 @@ void main() {
     expect(afterWakeWord('Hey, Karen. What is the time?'), 'What is the time?');
   });
 
+  // A spelling found in a real miss (Diagnostics, "sounded a little like her name") gets a line here.
+  test('each spelling of her name wakes her, and a similar word does not', () {
+    for (final (name, similar) in [
+      ('Karen', 'current'), ('Caren', 'career'), ('Karan', 'Kiran'), ('Karin', 'caring'), ('Keren', 'Kerala'),
+      ('Karyn', 'carry on'), ('Kairen', 'Kareena'), ('Karren', 'Sharon'),
+    ]) {
+      expect(hasWakeWord('hey $name, open it'), isTrue, reason: name);
+      expect(hasWakeWord('hey $similar, open it'), isFalse, reason: similar);
+    }
+  });
+
   test('while Karen is open, a greeting wakes her too; in the background only her name does', () {
     expect(wakeRequest('Hello', onScreen: true), '');
     expect(wakeRequest('Hey!', onScreen: true), '');

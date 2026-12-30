@@ -656,7 +656,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
         _row('Microphone', mic.running ? 'on' : 'off', bad: !mic.running && anvi.mode != OrbMode.thinking && anvi.mode != OrbMode.speaking),
         _row('Last heard', Diag.heard.isEmpty ? 'nothing yet' : '“${Diag.heard}” · ${Diag.ago(Diag.heardAt)} · ${Diag.sttMs} ms'),
         _row('Heard while asleep', Diag.wakeHeard.isEmpty ? 'nothing yet' : '“${Diag.wakeHeard}”'),
-        _row('Checks while asleep', [Diag.wakeChecks.summary, Diag.wakeChecks.troubles].join('\n').trim(),
+        _row('Checks while asleep', [Diag.wakeChecks.summary, Diag.wakeChecks.alike, Diag.wakeChecks.troubles].where((s) => s.isNotEmpty).join('\n'),
             bad: anvi.deepgram.wakeTrouble != null),
         _row('Voice clips', '${Diag.clipsPlayed} played${Diag.clipsFailed > 0 ? ', ${Diag.clipsFailed} failed' : ''}',
             bad: Diag.clipsFailed > 0),

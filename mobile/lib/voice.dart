@@ -246,12 +246,16 @@ class AtMost {
 // ---------------------------------------------------------------------------
 /// Streams 16 kHz mono PCM from the mic and calls [onUtterance] with a WAV
 /// file each time someone finishes speaking.
+///
+/// Asleep, a take that gets long is cut: its start goes to [onUtterance] at once, so that her name is found while
+/// the sentence is still going on. The listener keeps the whole of it until told what the start was: [giveWhole]
+/// or [forget].
 class MicListener {
   static const _rate = 16000;
   late final _recorder = AudioRecorder();
   StreamSubscription<Uint8List>? _sub;
 
-  /// Asleep: only short phrases matter ("Karen ..."), so takes are cut short.
+  /// Asleep: only her name matters, so the start of a long take is enough.
   bool asleep = false;
 
   /// Karen is talking: only clearly louder, longer speech counts (she may hear herself).
@@ -266,6 +270,26 @@ class MicListener {
   double _floor = 0.004;
   int _voicedMs = 0, _silenceMs = 0, _totalVoicedMs = 0, _speechMs = 0;
   bool _speaking = false;
+  double _loudest = 0; // in this take
+
+  // How loud each of the last moments was, 80 ms each and 1.5 s in all. A fan or an engine stays about equally
+  // loud all that time; speech never does.
+  static const _moment = _rate * 80 ~/ 1000, _moments = 19;
+  final _lately = Queue<double>();
+  double _momentSum = 0;
+  int _momentSamples = 0;
+  bool _steady = false;
+  int _steadyAgoMs = 60000;
+
+  Uint8List? _cut; // the start of this take, when it was cut
+  bool _wanted = false; // giveWhole was asked for this take
+  (Uint8List start, Uint8List whole)? _whole; // a take that was cut and has ended since
+
+  // The start of what is going on turned out not to be for her: someone talking on, a TV. Until it pauses, only
+  // something clearly louder is heard, or every few seconds of it would be sent.
+  bool _passing = false;
+  double _passingLevel = 0;
+  int _pausedMs = 0;
 
   bool get running => _sub != null;
 
@@ -305,14 +329,50 @@ class MicListener {
     await sub?.cancel();
     if (await _recorder.isRecording()) await _recorder.stop();
     _reset();
+    _lately.clear();
+    _steady = false;
+    _whole = null;
+    _passing = false;
     level = 0;
   }
+
+  /// [start] was cut from a longer take, and the whole of it is still here or still being said.
+  bool isCut(Uint8List start) => identical(start, _cut) || identical(start, _whole?.$1);
+
+  /// Sends all of the take that [start] was cut from to [onUtterance], as soon as it has ended.
+  void giveWhole(Uint8List start) {
+    if (identical(start, _cut)) _wanted = true;
+    if (!identical(start, _whole?.$1)) return;
+    final whole = _whole!.$2;
+    _whole = null;
+    onUtterance?.call(whole);
+  }
+
+  /// The take that [start] was cut from is of no interest.
+  void forget(Uint8List start) {
+    if (identical(start, _whole?.$1)) _whole = null;
+    if (!identical(start, _cut)) return;
+    _passOver();
+    _reset();
+  }
+
+  /// What is being heard goes on, but isn't listened to: see [_passing].
+  void _passOver() {
+    _passing = true;
+    _passingLevel = _soundLevel;
+    _pausedMs = 0;
+  }
+
+  /// How loud it has been lately, on the whole.
+  double get _soundLevel => _lately.isEmpty ? 0 : _lately.reduce((a, b) => a + b) / _lately.length;
 
   void _reset() {
     _chunks.clear();
     _bytes = 0;
     _voicedMs = _silenceMs = _totalVoicedMs = _speechMs = 0;
-    _speaking = false;
+    _loudest = 0;
+    _speaking = _wanted = false;
+    _cut = null;
   }
 
   void _onChunk(Uint8List chunk) {
@@ -323,6 +383,8 @@ class MicListener {
     for (var i = 0; i < samples; i++) {
       final s = data.getInt16(i * 2, Endian.little) / 32768.0;
       sum += s * s;
+      _momentSum += s * s;
+      if (++_momentSamples == _moment) _momentOver();
     }
     final rms = sqrt(sum / samples);
     level = rms;
@@ -335,10 +397,22 @@ class MicListener {
       while (_chunks.length > 1 && _bytes - _chunks.first.length > _rate) {
         _bytes -= _chunks.removeAt(0).length;
       }
-      _floor = _floor * 0.97 + min(rms, _floor * 3) * 0.03;
+      if (!_passing) _floor = _floor * 0.97 + min(rms, _floor * 3) * 0.03;
     }
 
-    final threshold = strict ? max(0.03, _floor * 4) : max(0.012, _floor * 3);
+    // steady sound is the room, not someone speaking: from now on only what is louder counts
+    final steady = !strict && _steady;
+    if (steady) _floor = max(0.001, _soundLevel);
+    if (!_speaking || steady) _steadyAgoMs = steady ? 0 : _steadyAgoMs + dt;
+
+    // over an even sound a voice stands out sooner than over one that goes up and down
+    var threshold = strict ? max(0.03, _floor * 4) : max(0.012, _floor * (_steadyAgoMs < 3000 ? 2 : 3));
+    if (_passing) {
+      _pausedMs = rms > threshold ? 0 : _pausedMs + dt;
+      if (steady || _pausedMs >= 600) _passing = false;
+      if (!_speaking) _passingLevel = _passingLevel * 0.97 + min(rms, _passingLevel * 3) * 0.03;
+      if (_passing) threshold = max(threshold, _passingLevel * 3);
+    }
     if (rms > threshold) {
       _voicedMs += dt;
       _silenceMs = 0;
@@ -352,27 +426,60 @@ class MicListener {
       _voicedMs = max(0, _voicedMs - dt ~/ 2);
       if (_speaking) _silenceMs += dt;
     }
-    if (_speaking) _speechMs += dt;
+    if (!_speaking) return;
+    _speechMs += dt;
+    _loudest = max(_loudest, rms);
 
-    final endSilence = asleep ? 600 : (strict ? 700 : 900);
-    final maxLength = asleep ? 4500 : (strict ? 10000 : 25000);
-    if (_speaking && (_silenceMs >= endSilence || _speechMs > maxLength)) {
-      final tooShort = _totalVoicedMs < (strict ? 350 : 250);
-      final tooLong = asleep && _speechMs > maxLength;
-      // the take goes straight into a WAV, after room for its header: no second copy of it
-      final wav = Uint8List(44 + _bytes);
-      var offset = 44;
-      for (final c in _chunks) {
-        wav.setAll(offset, c);
-        offset += c.length;
-      }
-      _reset();
-      if (!tooShort && !tooLong) {
-        onUtterance?.call(_wav(wav));
-      } else {
-        onFalseStart?.call();
-      }
+    if (asleep && _cut == null && !steady && _speechMs > 4500) {
+      final start = _cut = _take(atMost: 6 * _rate); // 3 s of it: enough to begin with her name
+      onUtterance?.call(start);
+      return;
     }
+    final maxLength = strict ? 10000 : 25000;
+    if (!steady && _silenceMs < (asleep ? 600 : (strict ? 700 : 900)) && _speechMs <= maxLength) return;
+
+    final start = _cut;
+    final wanted = _wanted;
+    final onlyNoise = steady && _loudest < _floor * 2;
+    final tooShort = _totalVoicedMs < (strict ? 350 : 250);
+    final goesOn = _speechMs > maxLength;
+    final wav = (tooShort || onlyNoise) && start == null ? null : _take();
+    if (asleep && goesOn) _passOver(); // or the rest of it would be a new take
+    _reset();
+    if (wav == null) {
+      if (asleep && onlyNoise) Diag.wakeChecks.ignored();
+      onFalseStart?.call();
+    } else if (start == null || wanted) {
+      onUtterance?.call(wav);
+    } else {
+      _whole = (start, wav);
+    }
+  }
+
+  void _momentOver() {
+    _lately.add(sqrt(_momentSum / _moment));
+    _momentSum = 0;
+    _momentSamples = 0;
+    if (_lately.length > _moments) _lately.removeFirst();
+    final levels = _lately.toList()..sort();
+    // the quietest two may be chance; a single loud one may be her name
+    _steady = levels.length == _moments && levels.last <= levels[2] * 2.5;
+  }
+
+  /// What was heard in this take so far, or the first [atMost] bytes of it, as a WAV: straight into one list,
+  /// after room for the header.
+  Uint8List _take({int? atMost}) {
+    final wav = Uint8List(44 + min(_bytes, atMost ?? _bytes));
+    var offset = 44;
+    for (final c in _chunks) {
+      if (offset + c.length > wav.length) {
+        wav.setAll(offset, Uint8List.sublistView(c, 0, wav.length - offset));
+        break;
+      }
+      wav.setAll(offset, c);
+      offset += c.length;
+    }
+    return _wav(wav);
   }
 
   /// Writes the WAV header into the first 44 bytes of [wav], which holds the 16-bit samples after them.
