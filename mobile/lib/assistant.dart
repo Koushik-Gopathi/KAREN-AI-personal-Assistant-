@@ -262,7 +262,7 @@ class Assistant extends ChangeNotifier {
   void _markUnfinished() {
     // of something shared, only what it is: "I shared the file "notes.txt". Its text:" and then all of it
     final question = _asked?.split('\n').first.trim().replaceFirst(RegExp(r'(\. Its text)?:$'), '');
-    if (question == null || !_offScreen) return;
+    if (question == null || !(_offScreen || _leavingScreen)) return;
     Store.instance.unfinished = question.length > 100 ? '${question.substring(0, 100).trimRight()}…' : question;
     unawaited(Store.instance.save());
   }
@@ -796,6 +796,15 @@ class Assistant extends ChangeNotifier {
   // --- app lifecycle ------------------------------------------------------------
   bool get _answering => mode == OrbMode.thinking || mode == OrbMode.speaking;
 
+  bool _leavingScreen = false; // Recents or something else is in front; maybe the user comes back at once
+
+  /// Her window lost the focus. For an app swiped away from Recents this can be the last thing it hears: many phones
+  /// stop it right then.
+  void leaving() {
+    _leavingScreen = true;
+    _markUnfinished();
+  }
+
   Future<void> pause() async {
     _offScreen = true;
     _markUnfinished();
@@ -818,7 +827,7 @@ class Assistant extends ChangeNotifier {
 
   Future<void> resume() async {
     final wasPaused = paused;
-    _offScreen = false;
+    _offScreen = _leavingScreen = false;
     if (Store.instance.screenIcon) unawaited(icon.hide());
     _readyAnswer = null; // it is on screen now
     if (_iconListening) _gen++;

@@ -197,6 +197,17 @@ void main() {
       expect(speaker.log, isEmpty);
     });
 
+    // swiped away from Recents, many phones stop an app at once: it only ever heard that it lost the focus
+    test('stopped before Android said she was off screen, she says so too', () async {
+      slow = Completer<void>();
+      unawaited(karen.ask('compare the fees of the three colleges'));
+      await pumpEventQueue();
+      karen.leaving();
+      expect(store.unfinished, 'compare the fees of the three colleges');
+      await stoppedAndReopened();
+      expect(karen.reply, contains('compare the fees of the three colleges'));
+    });
+
     test('a finished answer leaves nothing to say', () async {
       slow = Completer<void>();
       final turn = karen.ask('how is the weather');

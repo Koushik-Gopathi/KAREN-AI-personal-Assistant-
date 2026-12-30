@@ -349,6 +349,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // without background listening, Karen only listens while she is on screen
+    if (state == AppLifecycleState.inactive) anvi.leaving();
     if (state == AppLifecycleState.paused) anvi.pause();
     if (state == AppLifecycleState.resumed) {
       if (!_micAllowed) {

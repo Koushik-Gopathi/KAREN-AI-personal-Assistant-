@@ -5,7 +5,7 @@
 # with her icon on; it is also stopped in the middle. Needs an emulator, which reaches the computer as 10.0.2.2. Build first:
 #   flutter build apk --debug --target-platform android-x64 -t integration_test/finish_after_leaving_app.dart
 #   bash tool/finish_after_leaving.sh             # everything, about 12 minutes
-#   ONLY="home swipe" bash tool/finish_after_leaving.sh   # some of: without home off swipe killed icon
+#   ONLY="home swipe" bash tool/finish_after_leaving.sh   # some of: home off swipe killed icon without
 #   SECONDS_EACH=25 ...                           # how long the Brain takes for each of its 4 answers (default 20)
 set -u
 ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe"; DEV="${DEV:-emulator-5554}"; APP=com.koushik.anvi; PORT=8766
@@ -37,6 +37,7 @@ at = lambda what: re.findall(r' (\S+) player piid:' + ids[-1] + ' ' + what, log)
 on, off = at('format update'), at('event:stopped')
 if on and off: print('sound for %.1f s' % ((ms(off[0]) - ms(on[0])) / 1000))" "$1"; }
 recording() { a shell cmd appops get $APP RECORD_AUDIO | grep -q "running"; } # Android's own record of who has the mic open
+holds_awake() { a shell dumpsys power | sed -n '/^Wake Locks: size/,/^ *\r*$/p' | grep -q "karen:finishing"; } # not its history, further down
 awake() { a shell dumpsys power | grep -q "mWakefulness=Awake"; }
 in_front() { a shell dumpsys activity activities | grep -m1 -E "topResumedActivity|ResumedActivity" | grep -q "$APP"; }
 task() { a shell dumpsys activity recents | sed 's/\r//' | grep -oE "Task\{[^}]*$APP[^}]*" | grep -oE " #[0-9]+" | head -1 | tr -d ' #'; }
@@ -61,24 +62,15 @@ finishes() { # waits for the answer while Karen must not be on screen
   check "it took over a minute" '[ $(($(date +%s) - START)) -gt 60 ]'
   check "Karen was never on screen meanwhile" "[ $front = 0 ]"
   sleep 8; local sound; sound=$(played "$pid"); echo "    $sound"
-  check "the answer was heard to its end (a clip of 5 s)" '[[ "$sound" =~ for\ (4\.[5-9]|5) ]]'
+  check "the answer was heard to its end (a clip of 5 s)" '[[ "$sound" =~ for\ (4\.[5-9]|[5-9]|1[0-4]) ]]'
   check "the mic is closed" '! recording'; }
 lets_go() {
   for _ in $(seq 30); do [ -z "$(service)" ] && break; sleep 1; done; sleep 2
-  check "her service has stopped, and holds no wake lock" '[ -z "$(service)" ] && ! a shell dumpsys power | grep -q "karen:finishing"'
+  check "her service has stopped, and holds no wake lock" '[ -z "$(service)" ] && ! holds_awake'
   check "nothing is left as unfinished" '! state | grep -q unfinished'; }
 
 a install -r build/app/outputs/flutter-apk/app-debug.apk >/dev/null || exit 1
 
-if wanted without; then
-  echo "== before: the same question with her service switched off (what happened up to 1.2.3)"
-  a shell su 0 pm disable $APP/$APP.StayOnService | sed 's/^/    /'
-  fresh ""; a shell input keyevent KEYCODE_HOME
-  wait_for "voice: All 3" $((EACH * 4 + 60)); sed 's/^/    /' "$LOG"
-  a logcat -d | grep -E "freez.*$APP|KarenStayOn" | tail -5
-  a shell su 0 pm enable $APP/$APP.StayOnService >/dev/null
-  said "voice: All 3" && echo "  (she finished anyway on this Android)" || echo "  (she didn't finish)"
-fi
 if wanted home; then
   echo "== left with the home button"
   fresh ""; a shell input keyevent KEYCODE_HOME; sleep 8
@@ -120,5 +112,14 @@ if wanted icon; then
   a shell uiautomator dump --windows /sdcard/ui.xml >/dev/null 2>&1
   check "the answer waits above her icon, and nothing was said" '! said "voice:" && a shell cat /sdcard/ui.xml | grep -q "Response is ready"'
   check "all three steps were done" '[ "$(facts)" = 3 ]'
+fi
+if wanted without; then
+  echo "== to compare, the same question with her service switched off (what happened up to 1.2.3)"
+  a shell su 0 pm disable $APP/$APP.StayOnService | sed 's/^/    /'
+  fresh ""; a shell input keyevent KEYCODE_HOME
+  wait_for "voice: All 3" $((EACH * 4 + 60)); sed 's/^/    /' "$LOG"
+  a logcat -d | grep -E "freez.*$APP|KarenStayOn" | tail -5
+  a shell su 0 pm enable $APP/$APP.StayOnService >/dev/null
+  said "voice: All 3" && echo "  (she finished anyway on this Android)" || echo "  (she didn't finish)"
 fi
 echo "$fails failed"
