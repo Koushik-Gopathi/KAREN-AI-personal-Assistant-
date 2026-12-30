@@ -15,7 +15,8 @@ class BrainTools {
         'name': name,
         'description': 'Change which Brain (AI) you think with, the same choice as in Settings, when the user says so: "use '
             'Smart mix" (free Groq for talk, paid Claude Haiku for work with several steps), "stay on Groq", "use the paid one". Which one you '
-            'use now, and why you changed, is in the facts about your Brain: never guess it or search the web for it.',
+            'use now, why you changed, and what you spent today are in the facts about your Brain: never guess them or search '
+            'the web for them.',
         'parameters': {
           'type': 'object',
           'properties': {
@@ -63,13 +64,31 @@ class BrainTools {
   static final _namesPaid = RegExp(r'\b(?:paid|claude|haiku)\b', caseSensitive: false);
 
   /// What is true about the Brain that gets this question. [answers] are the earlier ones, oldest first.
-  static String facts(Answerer now, List<Answerer> answers) {
+  static String facts(Answerer now, List<Answerer> answers, DateTime time) {
     final last = answers.lastOrNull;
     final before = answers.reversed.where((a) => a.route.name != last!.route.name).firstOrNull;
     return ' The AI Brain you run on, for when the user asks (true and complete: never guess or search the web for it; '
         'say these names): This question went to $now. '
         '${last == null ? 'You have not answered anything else yet. ' : 'Your last answer came from $last. '}'
         '${before == null ? '' : 'Before that you used $before. '}'
-        "The user's choice in Settings: ${_choice(Store.instance.brain)}.";
+        "The user's choice in Settings: ${_choice(Store.instance.brain)}. ${_spending(time)}";
   }
+
+  static String _spending(DateTime time) {
+    final spent = Store.instance.triage..startDay(time);
+    final own = spent.spentToday, chosen = spent.chosenToday;
+    return 'Spent today on paid Brains: ${_money(own + chosen)}. '
+        '${own > 0 && chosen > 0 ? '${_money(own)} of it you spent by yourself, and ${_money(chosen)} because the user chose the '
+            'paid Brain, which has no limit. ' : chosen > 0 ? 'The user chose the paid Brain, which has no limit. ' : ''}'
+        'What you pay for by yourself (Smart mix, private Chats, checking messages) stops at ₹1 a day; then you go on with '
+        'free Groq. This is only what you spent on this phone, not the voice services or the laptop.';
+  }
+
+  static String _money(double rupees) => switch ((rupees * 100).round()) {
+        _ when rupees <= 0 => 'nothing',
+        0 => 'less than 1 paisa',
+        1 => '1 paisa',
+        final paise when paise < 100 => '$paise paise',
+        _ => '₹${rupees.toStringAsFixed(2)}',
+      };
 }

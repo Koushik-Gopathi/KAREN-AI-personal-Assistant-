@@ -145,6 +145,8 @@ const typical = <String, List<String>>{
     'what model are you running on', 'which brian are you using', 'change your brain to Haiku',
     'నువ్వు ఏ బ్రెయిన్ వాడుతున్నావు', 'స్మార్ట్ మిక్స్ వాడు', 'तुम कौन सा ब्रेन इस्तेमाल कर रही हो', 'ग्रोक पर रहो',
     'ye brain vaadutunnav', 'kaun sa brain use kar rahi ho', 'smart mix pe jao',
+    'how much did you spend today', 'how much money have you spent', 'what do you cost me', 'నువ్వు ఈరోజు ఎంత ఖర్చు చేశావు',
+    'तुमने आज कितना खर्च किया', 'nuvvu eeroju entha kharchu chesav', 'tumne aaj kitna kharch kiya',
   ],
   'open_phone_settings': [
     'open wifi settings', 'turn on bluetooth', 'turn off why fi', 'switch on mobile data', 'increase the brightness', 'hotspot on', //

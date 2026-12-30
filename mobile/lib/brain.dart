@@ -19,7 +19,7 @@ import 'screen_tools.dart';
 import 'store.dart';
 import 'tool_groups.dart';
 import 'tools.dart';
-import 'triage.dart' show privatePaidRoute, rupeesPerDollar;
+import 'triage.dart' show TriageRoute, paidRoutes, privatePaidRoute, rupeesPerDollar;
 import 'voice.dart';
 
 sealed class BrainEvent {}
@@ -586,13 +586,34 @@ class Brain {
     }
   }
 
-  /// Who may see message words: Groq, then paid Haiku with zero retention while today's limit allows it.
-  List<BrainRoute> _privateRoutes(List<Map<String, dynamic>> msgs) => [
-        ...AnviConfig.routesOf('groq'),
-        if (cfg.openrouterKey.isNotEmpty &&
-            Store.instance.triage.canSpend(privatePaidRoute.cost(_estimate(msgs), _paidReply), now()))
-          BrainRoute(privatePaidRoute.provider, privatePaidRoute.model),
-      ];
+  /// Whether a paid answer is Karen's own doing, so that it counts towards the daily limit: in Smart mix and in
+  /// private Chats. The paid Brain the user chose has no limit.
+  bool _paysByHerself(bool private) => private || cfg.brainName == 'mix';
+
+  /// Who can be asked, best first. Message words are only seen by Groq, then by paid Haiku with zero retention.
+  /// What Karen would pay for by herself is left out when it could pass today's limit.
+  List<BrainRoute> _routes(List<Map<String, dynamic>> msgs, bool private, bool work) {
+    final wanted = private
+        ? [
+            ...AnviConfig.routesOf('groq'),
+            if (cfg.openrouterKey.isNotEmpty) BrainRoute(privatePaidRoute.provider, privatePaidRoute.model),
+          ]
+        : cfg.turnRoutes(work);
+    if (!_paysByHerself(private)) return wanted;
+    return [for (final r in wanted) if (!r.paid || Store.instance.triage.canSpend(_mostCost(msgs, r), now())) r];
+  }
+
+  bool _limitReached(List<BrainRoute> routes, bool private) =>
+      _paysByHerself(private) && cfg.openrouterKey.isNotEmpty && !routes.any((r) => r.paid);
+
+  static TriageRoute _price(BrainRoute route) =>
+      paidRoutes.firstWhere((p) => p.model == route.model, orElse: () => privatePaidRoute);
+
+  /// The most an answer can cost, in rupees: counted in bytes, because Telugu and Hindi letters are more than a
+  /// token each three, and with a quarter more for what Claude keeps in its cache.
+  double _mostCost(List<Map<String, dynamic>> msgs, BrainRoute route) => _price(route)
+      .cost((utf8.encode(jsonEncode(msgs)).length ~/ 3 + jsonEncode(_tools).length ~/ 4) * 5 ~/ 4, _paidReply);
+
   static const _paidReply = 3000; // the most a paid answer may cost, in tokens
   static const _longestWait = Duration(seconds: 45);
 
@@ -605,7 +626,7 @@ class Brain {
     var waited = Duration.zero;
     var networkFailures = 0;
     for (var round = 0; round < 6; round++) {
-      routes = private ? _privateRoutes(msgs) : cfg.turnRoutes(work);
+      routes = _routes(msgs, private, work);
       final unreachable = <String>{}; // services
       var online = false; // some service answered, if only with an error
       void restUnreachable() {
@@ -622,7 +643,7 @@ class Brain {
           continue;
         }
         if (unreachable.contains(route.service)) continue;
-        final by = Answerer(route, _why(passed, private, work));
+        final by = Answerer(route, _why(passed, private, work, _limitReached(routes, private)));
         var begun = false; // from here on it is never started again on another route
         try {
           await for (final delta in _stream(_withBrainFacts(msgs, by), useTools, route, private)) {
@@ -680,14 +701,16 @@ class Brain {
   }
 
   /// Why a question goes to the route after those [passed] over: what was wrong with them, or the user's choice.
-  String _why(List<(BrainRoute, Trouble)> passed, bool private, bool work) {
+  String _why(List<(BrainRoute, Trouble)> passed, bool private, bool work, bool limitReached) {
+    final limit = work && limitReached && !private ? "today's one rupee for paid answers is used up" : null;
     if (passed.isNotEmpty) {
       final first = <String, String>{}; // one reason for each service
       for (final (route, trouble) in passed) {
         first[route.service] ??= trouble.then(route.shortName);
       }
-      return first.values.toSet().join(' and ');
+      return {?limit, ...first.values}.join(' and ');
     }
+    if (limit != null) return limit;
     if (cfg.brainName != Store.instance.brain) return 'there is no OpenRouter key on this phone';
     return switch (cfg.brainName) {
       'mix' when !private => 'Smart mix uses it for ${work ? 'work with several steps' : 'talk and small jobs'}',
@@ -702,7 +725,7 @@ class Brain {
     final facts = msgs.lastIndexWhere((m) => m['role'] == 'user') - 1;
     if (!_groups.contains(ToolGroup.brain) || facts < 1 || msgs[facts]['role'] != 'system') return msgs;
     final earlier = _answers.isNotEmpty ? _answers : [for (final t in _chats.open.turns) ?t.by];
-    return [...msgs]..[facts] = {'role': 'system', 'content': '${msgs[facts]['content']}${BrainTools.facts(by, earlier)}'};
+    return [...msgs]..[facts] = {'role': 'system', 'content': '${msgs[facts]['content']}${BrainTools.facts(by, earlier, now())}'};
   }
 
   /// The route that is ready again first, and why it rests (null when it is ready now).
@@ -722,8 +745,8 @@ class Brain {
       troubles.add(trouble);
       reasons.add(trouble.at(service));
     }
-    if (private && cfg.openrouterKey.isNotEmpty && Store.instance.triage.spentToday > 0 && !routes.any((r) => r.paid)) {
-      reasons.add("I've reached today's one rupee limit for private answers");
+    if (_limitReached(routes, private)) {
+      reasons.add("I've reached today's one rupee limit for paid answers");
     }
     if (troubles.contains(Trouble.credit)) _creditSaid(true);
     final wait = _soonest(routes, private).$2?.until.difference(now()) ?? Duration.zero;
@@ -787,41 +810,43 @@ class Brain {
         if (onGroq && model.startsWith('openai/gpt-oss')) 'reasoning_effort': 'low',
         // Claude caches the unchanging start of the prompt (tools + system): a tenth of the price after the first call
         if (model.startsWith('anthropic/')) 'cache_control': {'type': 'ephemeral'},
-        // message words only go to OpenRouter providers that keep nothing, and it says what the call cost
+        // message words only go to OpenRouter providers that keep nothing
         if (private) 'provider': {'zdr': true, 'data_collection': 'deny'},
-        if (private) 'usage': {'include': true},
+        if (route.paid) 'usage': {'include': true}, // it says what the call cost
         if (useTools) 'tools': _tools,
         if (useTools) 'tool_choice': 'auto',
       });
-    final response = await client.send(request).timeout(const Duration(seconds: 45));
-    if (response.statusCode != 200) {
-      final body = await response.stream.bytesToString();
-      throw RouteFailure.of(response.statusCode, response.headers, body, now());
-    }
-    final lines = response.stream.transform(utf8.decoder).transform(const LineSplitter());
-    var written = 0;
+    final triage = Store.instance.triage;
+    final own = route.paid && _paysByHerself(isPrivate);
+    final most = own ? _mostCost(msgs, route) : 0.0;
     double? cost; // rupees
+    var written = 0;
+    if (own) triage.hold(most);
     try {
+      final response = await client.send(request).timeout(const Duration(seconds: 45));
+      if (response.statusCode != 200) {
+        final body = await response.stream.bytesToString();
+        throw RouteFailure.of(response.statusCode, response.headers, body, now());
+      }
+      final lines = response.stream.transform(utf8.decoder).transform(const LineSplitter());
       await for (final line in lines) {
         if (!line.startsWith('data:')) continue;
         final data = line.substring(5).trim();
         if (data == '[DONE]') break;
-        written += data.length;
         final chunk = jsonDecode(data);
-        if (chunk['error'] != null) throw RouteFailure.inStream(chunk['error'], now());
         final usage = chunk['usage'];
         if (usage is Map && usage['cost'] is num) cost = (usage['cost'] as num) * rupeesPerDollar;
+        if (chunk['error'] != null) throw RouteFailure.inStream(chunk['error'], now());
+        written += data.length;
         final choices = chunk['choices'] as List? ?? [];
         if (choices.isNotEmpty) yield Map<String, dynamic>.from(choices.first['delta'] ?? {});
       }
     } finally {
       // also when interrupted: what was already written is paid for
-      if (private) {
-        final spent = cost ?? privatePaidRoute.cost(_estimate(msgs), written ~/ 3);
-        Store.instance.triage
-          ..startDay(now())
-          ..spentToday += spent;
-        unawaited(Store.instance.save());
+      if (route.paid) {
+        final spent = cost ?? (written == 0 ? 0.0 : _price(route).cost(_estimate(msgs), written ~/ 3));
+        own ? triage.settle(most, spent, now()) : triage.choseToSpend(spent, now());
+        if (spent > 0) unawaited(Store.instance.save());
       }
     }
   }
