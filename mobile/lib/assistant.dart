@@ -222,7 +222,8 @@ class Assistant extends ChangeNotifier {
   }
 
   void _noteIfAlike(String text) {
-    final word = _wakeRe == _karenRe ? _alikeRe.firstMatch(_normalize(text))?[1] : null;
+    if (_wakeRe != _karenRe) return; // another name was chosen in settings
+    final word = _alikeRe.firstMatch(_normalize(text))?.group(1);
     if (word != null) Diag.wakeChecks.soundedAlike(word);
   }
 
