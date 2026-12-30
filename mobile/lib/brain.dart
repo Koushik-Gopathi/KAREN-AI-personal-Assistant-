@@ -104,11 +104,15 @@ class Brain {
   /// The groups of tools that go with this turn's requests. More can be added while it runs, never fewer.
   Set<ToolGroup> _groups = {ToolGroup.core};
 
+  /// The question is only about her Brain: the facts have the answer, and the web would only give a guess.
+  bool _noWeb = false;
+  static const _webSearch = 'web_search';
+
   /// The groups each turn really used or asked for, for the turns that follow it.
   final _used = Expando<Set<ToolGroup>>();
 
   List<Map<String, dynamic>> get _tools =>
-      [...toolsOf(_groups), if (_screen != null) ScreenTools.questionTool, if (_usePc) ...tools.pc.toolDefs];
+      [for (final t in toolsOf(_groups)) if (!_noWeb || t['function']['name'] != _webSearch) t, if (_screen != null) ScreenTools.questionTool, if (_usePc) ...tools.pc.toolDefs];
 
   void _markUsed(Turn turn, Iterable<ToolGroup> groups) {
     (_used[turn] ??= {}).addAll(groups);
@@ -320,6 +324,7 @@ class Brain {
     final me = _openTurn = _TurnState(turn, chat.private);
     _usePc = false;
     _groups = {...groupsFor(userText, chat.turns, (t) => _used[t] ?? const {})};
+    _noWeb = onlyAboutHerBrain(userText) && !tools.expectingWords(_turn);
     if (tools.expectingWords(_turn)) _groups.add(ToolGroup.people);
     if (_groups.contains(ToolGroup.laptop) || (_lastTurnUsedPc && _shortReply.hasMatch(userText))) await _addLaptop();
     final steps = <(String, String)>[];
@@ -482,7 +487,9 @@ class Brain {
           final openBefore = _chats.open;
           final result = c['name'] == ScreenTools.question
               ? ScreenTools.unreadable((await screen)?.problem ?? 'off')
-              : await tools.run(c['name']!, args, userText, _turn, lastReply, saying: finalText, private: me.private);
+              : _noWeb && c['name'] == _webSearch
+                  ? {'error': 'not for this: the answer is in the facts about your Brain'}
+                  : await tools.run(c['name']!, args, userText, _turn, lastReply, saying: finalText, private: me.private);
           if (c['name'] == ChatTools.name && !identical(_chats.open, openBefore)) moved = '${args['action']}';
           if (c['name'] == 'run_protocol' && result['steps'] is List) {
             startProtocol(result);

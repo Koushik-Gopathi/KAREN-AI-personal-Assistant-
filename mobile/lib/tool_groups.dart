@@ -269,6 +269,25 @@ Set<ToolGroup> groupsFor(String text, List<Turn> earlier, Set<ToolGroup> Functio
   return {ToolGroup.core, ...own, ...carried};
 }
 
+/// Whether [text] is about Karen's own Brain and nothing else, which the facts answer: "which Brain are you using",
+/// "stay on Groq". Not "what is Claude Haiku", or anything that also asks about the world.
+bool onlyAboutHerBrain(String text) {
+  final named = ToolGroup.named(text);
+  return named.length == 1 &&
+      named.single == ToolGroup.brain &&
+      !_aboutTheWorld.hasMatch(text) &&
+      _aboutHer.hasMatch(text.replaceAll(_toHer, ''));
+}
+
+final _aboutHer = RegExp(
+    r"\b(?:you|you're|you've|your|nuvvu|nee|tum|tumne|aap)\b|నువ్వు|నీ|तुम|आप|"
+    r'^\W*(?:karen\W+)?(?:please )?(?:use|stay|switch|change|go back)\b|\b(?:can|could) you (?:please )?(?:use|switch|change)\b',
+    caseSensitive: false);
+final _aboutTheWorld = RegExp(
+    r'\b(?:search|google|look up|find|news|latest|released?|heard?|best|better|than|versus|vs|compar\w*|and (?:who|what|when|where|'
+    r'how))\b',
+    caseSensitive: false);
+
 /// The groups for the [steps] of a Protocol.
 Set<ToolGroup> groupsForSteps(Iterable<String> steps) =>
     {for (final s in steps) ...groupsFor(s, const [], (_) => const {})};

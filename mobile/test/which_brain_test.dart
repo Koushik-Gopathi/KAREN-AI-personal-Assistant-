@@ -154,6 +154,40 @@ void main() {
     expect(await askWhich(ai.brain()), contains('never guess or search the web'));
   });
 
+  group('searching the web', () {
+    List<String> tools() => [for (final t in ai.sent.last.body['tools'] as List) '${t['function']['name']}'];
+
+    for (final text in [
+      'which Brain are you using?', 'why did you change your brain', 'use smart mix', 'Karen, stay on Groq', //
+      'are you ChatGPT', 'how much did you spend today', 'can you use Claude', 'what model are you running on',
+      'నువ్వు ఏ బ్రెయిన్ వాడుతున్నావు', 'तुम कौन सा ब्रेन इस्तेमाल कर रही हो', 'nuvvu ye brain vaadutunnav',
+    ]) {
+      test('is not possible for "$text"', () async {
+        await say(ai.brain(), text);
+        expect(tools(), allOf(contains('choose_brain'), isNot(contains('web_search'))));
+      });
+    }
+
+    for (final text in [
+      'what is Claude Haiku', 'search for the best AI model', 'can you tell me about Groq', 'how does the brain work', //
+      'what do you think about Claude Haiku', 'which brain are you using and who won the match', 'is Groq free',
+      'which free AI is good for students', 'did you hear the latest news about ChatGPT', 'what is photosynthesis',
+      'can you search what GPT means',
+    ]) {
+      test('still is for "$text"', () async {
+        await say(ai.brain(), text);
+        expect(tools(), contains('web_search'));
+      });
+    }
+
+    test('is refused when the Brain tries it anyway', () async {
+      ai.script.addAll([Say.tool('web_search', {'query': 'which AI is Karen'}), const Say('Groq, the free one.')]);
+      await say(ai.brain(), 'which brain are you using');
+      final answer = '${ai.sent.last.messages.lastWhere((m) => m['role'] == 'tool')['content']}';
+      expect(answer, contains('facts about your Brain'));
+    });
+  });
+
   test('every Brain she can use has a plain name', () {
     for (final name in AnviConfig.brains.keys) {
       expect(AnviConfig.brains[name]!['spoken'], isNotNull);
