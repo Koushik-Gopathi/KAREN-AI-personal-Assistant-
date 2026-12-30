@@ -282,6 +282,19 @@ class MessageFilterTest {
     }
 
     @Test
+    fun `records the person of a WhatsApp chat, but never a group, an email sender or the app itself`() {
+        fun person(n: PostedNotification) = filter.capture(n, emptyList()).personSeen
+
+        assertEquals("Nandan Sai", person(whatsApp("Nandan Sai", msg("Nandan Sai", "hi"))))
+        assertEquals("Nandan Sai", person(whatsApp("Nandan Sai (2 messages)", msg("Nandan Sai", "hi"), msg(null, "ok"))))
+        assertNull(person(whatsApp("Nandan", msg("Ravi", "hi"), isGroup = true)))
+        assertNull(person(whatsApp("Nandan friends", msg("Ravi", "hi"))))
+        assertNull(person(whatsApp("WhatsApp", msg("WhatsApp", "3 new messages")).copy(isConversation = false)))
+        assertNull(person(email("com.google.android.gm", "Nandan Sai", null, "hi")))
+        assertTrue(filter.capture(whatsApp("Nandan Sai", msg("Nandan Sai", "hi")), emptyList()).kept.isEmpty())
+    }
+
+    @Test
     fun `passes the notification's reply key on with WhatsApp messages`() {
         val kept = filter.capture(whatsApp("Ravi", msg("Ravi", "Coming?"), replyKey = "0|com.whatsapp|1|ravi"), listOf("Ravi")).kept
 

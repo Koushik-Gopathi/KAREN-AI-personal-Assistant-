@@ -2,6 +2,7 @@
 import 'dart:convert';
 
 import 'package:anvi/messages.dart';
+import 'package:anvi/people.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/triage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +17,8 @@ class FakeSource implements MessageSource {
   Future<List<SavedMessage>> newMessages(int afterId) async => kept.where((m) => m.id > afterId).toList();
   @override
   Future<List<String>> chatsSeen() async => [];
+  @override
+  Future<List<RecentPerson>> peopleSeen() async => [];
   @override
   Future<List<String>> chosenChats() async => [];
   @override

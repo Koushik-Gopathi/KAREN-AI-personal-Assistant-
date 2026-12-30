@@ -60,6 +60,10 @@ class MessagesService : Service() {
                 store.prune(filter.retentionCutoff())
                 store.chatsSeen()
             }
+            "peopleSeen" -> {
+                store.prune(filter.retentionCutoff())
+                store.peopleSeen()
+            }
             "chosenChats" -> store.chosen()
             "setChosenChats" -> store.setChosen(stringList(args, "chats"), filter).let { null }
             "forgetMessages" -> store.forgetMessages().let { null }

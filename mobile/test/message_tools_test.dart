@@ -3,6 +3,7 @@
 import 'package:anvi/config.dart';
 import 'package:anvi/message_tools.dart';
 import 'package:anvi/messages.dart';
+import 'package:anvi/people.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/store.dart';
 import 'package:anvi/tools.dart';
@@ -19,6 +20,8 @@ class FakeMessageSource implements MessageSource {
 
   @override
   Future<List<String>> chatsSeen() async => [...seen];
+  @override
+  Future<List<RecentPerson>> peopleSeen() async => [];
   @override
   Future<List<String>> chosenChats() async => [...chosen];
   @override
@@ -126,9 +129,11 @@ void main() {
     Store.instance.planner = Planner()
       ..addReplyOffer(who: 'Arjun', message: 'Coming to the lab?', draft: 'Yes.', replyKey: 'k', postedAt: DateTime.now());
 
+    Store.instance.contacted.add(RecentPerson('Arjun', DateTime.now(), number: '919000000001'));
     await MessageTools.run('forget_messages', {'confirmed': true});
 
     expect(Store.instance.planner.offers, isEmpty);
+    expect(Store.instance.contacted, isEmpty, reason: 'nor whom she wrote to for them');
   });
 
   test("the user tells Karen the names they go by, so Chosen groups' mentions of them are noticed", () async {

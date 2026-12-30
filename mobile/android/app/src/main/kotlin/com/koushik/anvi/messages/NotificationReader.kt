@@ -28,6 +28,7 @@ object NotificationReader {
             isGroupSummary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0,
             isOngoing = n.flags and Notification.FLAG_ONGOING_EVENT != 0,
             replyKey = replyKey,
+            isConversation = false,
         )
         if (style != null && style.messages.isNotEmpty()) {
             val user = style.user.name?.toString()?.trim()
@@ -35,6 +36,7 @@ object NotificationReader {
                 // a 1:1 chat often has no conversation title: the notification's title is the person
                 chat = style.conversationTitle?.toString() ?: title,
                 isGroup = style.isGroupConversation,
+                isConversation = true,
                 messages = style.messages.map { m ->
                     PostedMessage(
                         sender = m.person?.name?.toString(),

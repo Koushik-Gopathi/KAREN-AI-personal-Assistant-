@@ -360,7 +360,7 @@ class Brain {
             'carry out every step.',
       });
     }
-    if (tools.goOn(_turn, userText, lastReply) case final agreed?) convo.add({'role': 'system', 'content': agreed});
+    if (await tools.goOn(_turn, userText, lastReply) case final who?) convo.add({'role': 'system', 'content': who});
     // A greeting asks for nothing: with no tools, it can't restart an earlier request from this Chat.
     final onlyGreeting = isBareGreeting(userText, Store.instance.wakeWord) && !tools.expectingWords(_turn);
     if (onlyGreeting) {

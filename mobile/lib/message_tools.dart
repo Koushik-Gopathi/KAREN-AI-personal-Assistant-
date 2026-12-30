@@ -112,6 +112,7 @@ class MessageTools {
           };
         }
         await source.forgetMessages();
+        Store.instance.contacted.clear();
         Store.instance.chats.forgetLive();
         Store.instance.planner.forgetReplies(); // each reply Offer holds a message too
         await PlannerTools.saveAndShowCount();
