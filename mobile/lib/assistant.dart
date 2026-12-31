@@ -13,6 +13,7 @@ import 'config.dart';
 import 'diag.dart';
 import 'orb.dart';
 import 'phone_assistant.dart';
+import 'plain_error.dart';
 import 'screen.dart';
 import 'screen_tools.dart';
 import 'shared.dart';
@@ -170,14 +171,21 @@ class Assistant extends ChangeNotifier {
     if (!_closed) super.notifyListeners();
   }
 
-  void _showError(String message) {
+  /// Shows what went wrong, and returns it, in plain words. The code or exception is only in Diagnostics.
+  String _showTrouble(Object e) {
+    final words = plainError(e);
+    _showError(words, errorDetail(e));
+    return words;
+  }
+
+  void _showError(String message, [String? detail]) {
     if (_closed) return;
-    Diag.error(message);
+    Diag.error(detail ?? message);
     Sounds.play('error');
-    error = message.length > 90 ? '${message.substring(0, 90)}…' : message;
+    error = message.length > 220 ? '${message.substring(0, 220)}…' : message;
     notifyListeners();
     _errorTimer?.cancel();
-    _errorTimer = Timer(const Duration(seconds: 4), () {
+    _errorTimer = Timer(Duration(seconds: 4 + message.length ~/ 40), () { // time to read it
       error = null;
       notifyListeners();
     });
@@ -190,7 +198,7 @@ class Assistant extends ChangeNotifier {
     mic.asleep = true;
     mic.onUtterance = _onWakeCandidate;
     passive = await mic.start();
-    if (!passive) _showError('${Store.instance.wakeWord} needs microphone permission');
+    if (!passive) _showError('${Store.instance.wakeWord} needs microphone permission. Tap the orb to allow it.');
     notifyListeners();
   }
 
@@ -217,7 +225,7 @@ class Assistant extends ChangeNotifier {
         continue;
       }
       // not waited for: she may be asleep again, and listening, before that request is over
-      unawaited(wakeUp(request, wav).catchError((Object e) => Diag.error('waking up: $e')));
+      unawaited(wakeUp(request, wav).catchError((Object e) => Diag.error('waking up: ${errorDetail(e)}')));
     }
     _checkingWake = false;
   }
@@ -371,7 +379,7 @@ class Assistant extends ChangeNotifier {
     mic.asleep = false;
     mic.onUtterance = _onUtterance;
     if (!await mic.start()) {
-      _showError('${Store.instance.wakeWord} needs microphone permission');
+      _showError('${Store.instance.wakeWord} needs microphone permission. Tap the orb to allow it.');
       await goToSleep();
     }
   }
@@ -414,7 +422,7 @@ class Assistant extends ChangeNotifier {
       await ask(text);
     } catch (e) {
       if (gen != _gen) return;
-      _showError('$e');
+      _showTrouble(e);
       await listen();
     }
   }
@@ -610,12 +618,12 @@ class Assistant extends ChangeNotifier {
       await _afterTurn();
     } catch (e) {
       if (gen != _gen) return;
-      _showError('$e');
+      final words = _showTrouble(e);
       if (_quiet) {
         _quiet = false;
-        _readyAnswer = '$e';
+        _readyAnswer = words;
       } else if (_iconTurn) {
-        await _sayAloud('$e'); // there is no screen to show it on
+        await _sayAloud(words); // there is no screen to show it on
         if (gen != _gen) return;
       }
       await _afterTurn();
@@ -725,7 +733,7 @@ class Assistant extends ChangeNotifier {
     mic.asleep = false;
     mic.onUtterance = _onIconUtterance;
     if (!await mic.start()) {
-      _showError('${Store.instance.wakeWord} needs microphone permission');
+      _showError('${Store.instance.wakeWord} needs microphone permission. Tap the orb to allow it.');
       await _sayAloud('I need microphone permission. Open me to allow it.');
       return _endIconTurn();
     }
@@ -760,8 +768,8 @@ class Assistant extends ChangeNotifier {
       await ask(text, screen: seen);
     } catch (e) {
       if (gen != _gen) return;
-      _showError('$e');
-      if (!_quiet) await _sayAloud('$e');
+      final words = _showTrouble(e);
+      if (!_quiet) await _sayAloud(words);
       _quiet = false;
       if (gen == _gen) await _endIconTurn();
     }

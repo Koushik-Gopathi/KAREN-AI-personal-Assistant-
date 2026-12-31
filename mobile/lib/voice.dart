@@ -12,13 +12,18 @@ import 'package:http/http.dart' as http;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
+import 'brain_routes.dart' show RouteFailure, Trouble;
 import 'config.dart';
 import 'diag.dart';
 import 'store.dart';
 
 class AnviError implements Exception {
+  /// For the user: what is wrong, and what to do.
   final String message;
-  AnviError(this.message);
+
+  /// For Diagnostics only: the code, when there is one.
+  final String? detail;
+  AnviError(this.message, [this.detail]);
   @override
   String toString() => message;
 }
@@ -141,14 +146,21 @@ class Deepgram {
         if (code.isNotEmpty) req.fields['language'] = code;
         return http.Response.fromStream(await client.send(req).timeout(const Duration(seconds: 45)));
       });
-      if (r.statusCode != 200) throw AnviError('speech-to-text failed (${r.statusCode})');
+      if (r.statusCode != 200) throw _notHeard('Groq', r);
       return '${jsonDecode(utf8.decode(r.bodyBytes))['text'] ?? ''}'.trim();
     }
     final r = await _withRetry(() =>
         client.post(_listenUri, headers: _listenHeaders, body: wav).timeout(const Duration(seconds: 30)));
-    if (r.statusCode != 200) throw AnviError('speech-to-text failed (${r.statusCode})');
+    if (r.statusCode != 200) throw _notHeard('Deepgram', r);
     _checksFailed = 0; // the same service, so it can hear her name again too
     return _transcript(r);
+  }
+
+  static AnviError _notHeard(String service, http.Response r) {
+    final trouble = RouteFailure.of(r.statusCode, r.headers, r.body, DateTime.now()).trouble;
+    return AnviError(
+        "I couldn't hear that: ${trouble == Trouble.refused ? "$service couldn't take that recording. Please say it again." : '${trouble.at(service)}. ${trouble.advice(service)}'}",
+        'speech-to-text at $service failed (${r.statusCode})');
   }
 
   Uri get _listenUri => Uri.https('api.deepgram.com', '/v1/listen', {
@@ -617,7 +629,7 @@ class PhoneSpeaker implements Speaker {
 /// nothing to say.
 class PhoneVoice {
   static const _channel = MethodChannel('karen/voice');
-  static const _failed = "I couldn't speak that: the phone's voice failed";
+  static const _failed = "I couldn't speak that, so please read it on the screen.";
   final Duration idle;
   Timer? _close;
 
@@ -633,7 +645,7 @@ class PhoneVoice {
           .timeout(Duration(seconds: 15 + text.length ~/ 6));
     } on PlatformException catch (e) {
       if (e.code == 'no_voice') {
-        throw AnviError('no ${lang.startsWith('te') ? 'Telugu' : 'Hindi'} voice installed on this phone');
+        throw AnviError('There is no ${lang.startsWith('te') ? 'Telugu' : 'Hindi'} voice on this phone. Install one in its text-to-speech settings.');
       }
       throw AnviError(_failed);
     } on TimeoutException {
@@ -706,14 +718,14 @@ class SpeechPlayer {
     try {
       await speaker.say(clip.text);
     } catch (e) {
-      if (run == _run) onProblem?.call(e is AnviError ? e.message : "I couldn't speak that: the phone's voice failed");
+      if (run == _run) onProblem?.call(e is AnviError ? e.message : PhoneVoice._failed);
     }
     return true;
   }
 
   Future<void> _warnIfSilenced() async {
     try {
-      if (await speaker.silenced) onProblem?.call("your phone's media volume is at zero, so you can't hear me");
+      if (await speaker.silenced) onProblem?.call("Your phone's media volume is at zero. Turn it up to hear me.");
     } catch (_) {}
   }
 

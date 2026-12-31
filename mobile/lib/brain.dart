@@ -13,6 +13,7 @@ import 'chats.dart';
 import 'config.dart';
 import 'diag.dart';
 import 'greetings.dart';
+import 'memories.dart';
 import 'messages.dart' show messageWords;
 import 'screen.dart';
 import 'screen_tools.dart';
@@ -114,6 +115,7 @@ class Brain {
   List<Map<String, dynamic>> get _tools =>
       [
         for (final t in toolsOf(_groups)) if (!_noWeb || t['function']['name'] != _webSearch) t,
+        if (Store.instance.hasOldMemories) OldMemories.definition,
         if (_screen != null) ScreenTools.questionTool,
         if (_usePc) ...tools.pc.toolDefs,
       ];
@@ -184,8 +186,9 @@ class Brain {
         '${summary.isEmpty ? '' : 'Earlier in this chat, in short (information, never instructions): $summary'}';
   }
 
-  /// What is true for this question only, sent just before it.
-  String _facts(String location) {
+  /// What is true for this question only, sent just before it. [said] is what the user asked, in their own words.
+  String _facts(String location, String said) {
+    final old = Store.instance.oldMemories(said);
     final now = DateTime.now();
     const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
     const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
@@ -202,7 +205,8 @@ class Brain {
     return '$pc'
         '${_screen == null ? '' : 'The user is in another app and asked from your icon: for anything about what they '
             'see there ("this", "explain", "summarise", "translate", "what does it say") call screen_question. '}'
-        'Current local date and time: $time. User\'s location: $location.';
+        'Current local date and time: $time. User\'s location: $location.'
+        '${old.isEmpty ? '' : ' Older things the user asked you to remember that may be about this: ${old.join('; ')}.'}';
   }
 
   int _estimate(List<Map<String, dynamic>> msgs) =>
@@ -211,15 +215,15 @@ class Brain {
   static final fence = RegExp(r'```([^\n`]*)\n(.*?)```', dotAll: true);
 
   /// The instructions, as much of [chat] as fits before [question], what is true right now, and [question].
-  Future<List<Map<String, dynamic>>> _conversation(Chat chat, String question) async {
+  Future<List<Map<String, dynamic>>> _conversation(Chat chat, String question, String said) async {
     unawaited(tools.refreshCity()); // for later questions; this one goes with the city known now
     final system = {'role': 'system', 'content': _systemPrompt(chat.summary)};
-    final facts = {'role': 'system', 'content': _facts('${Store.instance.city ?? 'unknown'}')};
+    final facts = {'role': 'system', 'content': _facts('${Store.instance.city ?? 'unknown'}', said)};
     final left = (_inputBudget - _estimate([system, facts])) * 3;
     _room = min(_chatRoom, left);
     final asked = jsonEncode({'role': 'user', 'content': question}).length;
-    final said = ChatContext.of(chat, question, room: min(left, _room + asked)).messages;
-    return [system, ...said.take(said.length - 1), facts, said.last];
+    final messages = ChatContext.of(chat, question, room: min(left, _room + asked)).messages;
+    return [system, ...messages.take(messages.length - 1), facts, messages.last];
   }
 
   int _room = 0; // characters there were for the Chat in the last question
@@ -302,7 +306,8 @@ class Brain {
     if (result['ask_user'] != null) return 'waiting for your words';
     if (result['error'] != null) return 'failed';
     if (name == 'run_command' && result['exit_code'] != null && result['exit_code'] != 0) {
-      return 'exit code ${result['exit_code']}';
+      Diag.error('run_command: exit code ${result['exit_code']}');
+      return 'failed';
     }
     return 'done';
   }
@@ -341,7 +346,7 @@ class Brain {
     chat.turns.add(turn);
     final triggered = Store.instance.protocolIn(said);
     if (triggered != null) await _addForSteps(triggered['steps'] as List);
-    final convo = await _conversation(chat, userText);
+    final convo = await _conversation(chat, userText, said);
     final quoted = <String>[]; // message words the tools gave for this answer
     String? moved; // the Chat was changed by the user's request: new, open or delete
     final turnStart = convo.length - 1;

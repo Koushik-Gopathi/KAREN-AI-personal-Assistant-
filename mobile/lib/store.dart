@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 import 'chats.dart';
 import 'city.dart';
 import 'diag.dart';
+import 'memories.dart';
 import 'people.dart';
 import 'planner.dart';
 import 'safe_file.dart';
@@ -238,7 +239,7 @@ class Store {
     if (memories.any((m) => '${m['fact']}'.toLowerCase() == f.toLowerCase())) return {'already_remembered': f};
     final now = DateTime.now();
     memories.add({'fact': f, 'added': '${now.day}/${now.month}/${now.year}'});
-    if (memories.length > 200) memories.removeAt(0);
+    if (memories.length > 1000) memories.removeAt(0);
     save();
     return {'remembered': f};
   }
@@ -328,9 +329,18 @@ class Store {
         'and then carry out every step. ';
   }
 
+  /// More is remembered than goes with every question.
+  bool get hasOldMemories => memories.length > OldMemories.always;
+
+  /// The older memories that [question] is about.
+  List<String> oldMemories(String question) => !hasOldMemories
+      ? const []
+      : OldMemories.about(question,
+          [for (final m in memories.take(memories.length - OldMemories.always)) '${m['fact']} (saved ${m['added']})']);
+
   String memoryPrompt() {
     if (memories.isEmpty) return '';
-    final recent = memories.length > 40 ? memories.sublist(memories.length - 40) : memories;
+    final recent = memories.skip(hasOldMemories ? memories.length - OldMemories.always : 0);
     return 'Things the user asked you to remember: ${recent.map((m) => '${m['fact']} (saved ${m['added']})').join('; ')}. ';
   }
 }
