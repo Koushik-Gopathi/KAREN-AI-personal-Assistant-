@@ -212,9 +212,9 @@ class Brain {
 
   /// The instructions, as much of [chat] as fits before [question], what is true right now, and [question].
   Future<List<Map<String, dynamic>>> _conversation(Chat chat, String question) async {
-    final home = await tools.homeLocation();
+    unawaited(tools.refreshCity()); // for later questions; this one goes with the city known now
     final system = {'role': 'system', 'content': _systemPrompt(chat.summary)};
-    final facts = {'role': 'system', 'content': _facts('${home?['name'] ?? 'unknown'}')};
+    final facts = {'role': 'system', 'content': _facts('${Store.instance.city ?? 'unknown'}')};
     final left = (_inputBudget - _estimate([system, facts])) * 3;
     _room = min(_chatRoom, left);
     final asked = jsonEncode({'role': 'user', 'content': question}).length;

@@ -98,12 +98,18 @@ class ScriptedBrain {
   Say Function(Sent request) plain = (_) => const Say('');
   final plainSent = <Sent>[];
 
+  /// Every other service on the internet: the location service, the weather, the web. Nothing is found unless a test says.
+  Future<http.Response> Function(Uri address) web = (_) async => http.Response('', 404);
+
   /// What each answer from a paid model costs, in dollars, unless its line in the script says.
   double? paidCost;
 
   late final client = MockClient.streaming((request, body) async {
     final raw = utf8.decode(await body.toBytes());
-    if (!request.url.path.endsWith('/chat/completions')) return http.StreamedResponse(const Stream.empty(), 404);
+    if (!request.url.path.endsWith('/chat/completions')) {
+      final found = await web(request.url);
+      return http.StreamedResponse(Stream.value(found.bodyBytes), found.statusCode);
+    }
     final asked = Sent(request.url.host, raw);
     if (asked.body['stream'] != true) {
       plainSent.add(asked);
@@ -181,7 +187,8 @@ class ScriptedBrain {
       ..groqKey = 'g'
       ..deepgramKey = 'd'
       ..openrouterKey = openrouterKey;
-    return Brain(cfg, client, Tools(cfg, client), now: () => now ?? DateTime.now());
+    DateTime time() => now ?? DateTime.now();
+    return Brain(cfg, client, Tools(cfg, client, now: time), now: time);
   }
 }
 

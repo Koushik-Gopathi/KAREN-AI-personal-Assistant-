@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'brain_tools.dart';
 import 'chat_tools.dart';
+import 'city.dart';
 import 'config.dart';
 import 'diag.dart';
 import 'message_guard.dart';
@@ -51,6 +52,12 @@ final phoneTools = [
       ['query']),
   _tool('get_news', 'Latest news headlines, optionally on a topic.', {'topic': _str('topic, or empty for top stories')}),
   _tool('get_weather', 'Real weather and forecast.', {'location': _str("city; empty = user's location")}),
+  _tool(
+      'set_city',
+      'Remember the city the user says they are in or live in, in place of the guessed one: "I\'m in Hyderabad", "no, I live in '
+          'Vizag". Not a place they only ask about or are going to.',
+      {'city': _str('the city alone, in English')},
+      ['city']),
   _tool('speed_test', "Measure this phone's internet download/upload speed and ping (takes ~15 s)."),
   _tool('open_link', 'Open a website, app link or search on the phone.', {'url': _str('URL, or text to search Google')},
       ['url']),
@@ -117,6 +124,7 @@ String toolStatus(String name, Map args) => name == ChatTools.name ? ChatTools.s
       'web_search' => 'searching: ${args['query'] ?? ''}',
       'get_news' => 'checking the news',
       'get_weather' => 'checking the weather',
+      'set_city' => 'remembering your city',
       'speed_test' => 'running a speed test',
       'open_link' => 'opening link',
       'call_number' => 'opening dialer',
@@ -185,7 +193,9 @@ class Tools {
 
   /// The phone's contacts, or null when Karen may not see them; with [ask] she asks for that. Tests swap in a fake.
   static Future<List<SavedContact>?> Function({bool ask}) contacts = PhoneSkills.contacts;
-  Tools(this.cfg, this.client);
+  Tools(this.cfg, this.client, {this.now = DateTime.now});
+
+  final DateTime Function() now;
 
   /// [saying] is what Karen has said so far in this turn.
   Future<Map<String, dynamic>> run(String name, Map<String, dynamic> args, String userText, int turn,
@@ -202,6 +212,8 @@ class Tools {
           return await getNews(arg('topic'));
         case 'get_weather':
           return await getWeather(arg('location'));
+        case 'set_city':
+          return await setCity(arg('city'));
         case 'speed_test':
           return await speedTest();
         case 'open_link':
@@ -718,18 +730,34 @@ class Tools {
   }
 
   // --- weather --------------------------------------------------------------
-  Map<String, dynamic>? _home;
+  Future<void>? _guessing; // a guess that hasn't come back yet
+  DateTime? _guessFailed;
 
-  Future<Map<String, dynamic>?> homeLocation() async {
-    if (_home != null) return _home;
+  /// Guesses the city again when it is a day old and the user never said one. Nobody has to wait for it: the last
+  /// known one stays until a new one is there. After a failure it rests for an hour.
+  Future<void> refreshCity() {
+    bool within(Duration time, DateTime? since) => since != null && now().difference(since).abs() < time;
+    final city = Store.instance.city;
+    if (city != null && (city.said || within(const Duration(days: 1), city.at))) return Future.value();
+    if (within(const Duration(hours: 1), _guessFailed)) return Future.value();
+    return _guessing ??= _guessCity().whenComplete(() => _guessing = null);
+  }
+
+  Future<void> _guessCity() async {
+    final store = Store.instance;
     try {
       final r = await client.get(Uri.parse('https://ipwho.is/')).timeout(const Duration(seconds: 8));
       final d = jsonDecode(r.body);
-      if (d['success'] == true) {
-        _home = {'name': '${d['city']}, ${d['country']}', 'lat': d['latitude'], 'lon': d['longitude']};
-      }
-    } catch (_) {}
-    return _home;
+      if (d['success'] != true) throw const FormatException('no city');
+      final guess = City('${d['city'] as String}, ${d['country']}',
+          lat: (d['latitude'] as num).toDouble(), lon: (d['longitude'] as num).toDouble(), at: now());
+      _guessFailed = null;
+      if (store.city?.said ?? false) return; // the user said it meanwhile
+      store.city = guess;
+      await store.save();
+    } catch (_) {
+      _guessFailed = now();
+    }
   }
 
   Future<Map<String, dynamic>?> _geocode(String place) async {
@@ -753,9 +781,34 @@ class Tools {
     95: 'thunderstorm', 96: 'thunderstorm with hail', 99: 'severe thunderstorm with hail',
   };
 
+  /// The user said where they are: no guess replaces it. It is looked up when the weather needs it, not now.
+  Future<Map<String, dynamic>> setCity(String said) async {
+    final name = said.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (name.isEmpty || name.length > 60) return {'error': 'which city? ask the user'};
+    Store.instance.city = City(name, said: true, at: now());
+    await Store.instance.save();
+    return {'city_remembered': name};
+  }
+
+  /// Where the user is, for the weather. Only this waits for a guess, and only while no city is known at all.
+  Future<Map<String, dynamic>?> _here() async {
+    final store = Store.instance;
+    if (store.city == null) await refreshCity();
+    final city = store.city;
+    if (city == null) return null;
+    if (city.lat != null && city.lon != null) return {'name': city.name, 'lat': city.lat, 'lon': city.lon};
+    final found = await _geocode(city.name);
+    if (found != null && identical(store.city, city)) {
+      store.city = City('${found['name']}',
+          lat: (found['lat'] as num).toDouble(), lon: (found['lon'] as num).toDouble(), said: city.said, at: city.at);
+      await store.save();
+    }
+    return found;
+  }
+
   Future<Map<String, dynamic>> getWeather(String location) async {
-    final loc = location.isEmpty ? await homeLocation() : await _geocode(location);
-    if (loc == null) return {'error': location.isEmpty ? 'location unknown; ask for a city' : "can't find $location"};
+    final loc = location.isEmpty ? await _here() : await _geocode(location);
+    if (loc == null) return {'error': location.isEmpty ? 'location unknown; ask for a city, then call set_city' : "can't find $location"};
     final r = await client.get(Uri.https('api.open-meteo.com', '/v1/forecast', {
       'latitude': '${loc['lat']}',
       'longitude': '${loc['lon']}',

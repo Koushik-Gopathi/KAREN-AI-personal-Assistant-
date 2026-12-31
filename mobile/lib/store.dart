@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:path_provider/path_provider.dart';
 
 import 'chats.dart';
+import 'city.dart';
 import 'diag.dart';
 import 'people.dart';
 import 'planner.dart';
@@ -56,6 +57,7 @@ class Store {
   final contacted = <RecentPerson>[]; // whom Karen called or messaged for the user, the latest last
   final knownPeople = <KnownPerson>[]; // whom the user means by a name: "Amma" is Lakshmi Devi
   final protocols = <String, Map<String, dynamic>>{}; // key -> {name, steps, saved, runs}
+  City? city; // where the user is; null until they said it or it was guessed
   Planner planner = Planner(); // Offers and Deadlines (specs 1 and 2)
   TriageState triage = TriageState(); // the last message checked and today's spend (specs 3 and 4)
 
@@ -93,6 +95,11 @@ class Store {
       if (m['fact'] is! String) throw const FormatException('no fact');
       return Map<String, dynamic>.from(m);
     }, () => bad++));
+    try {
+      if (data['city'] != null) city = City.fromJson(data['city'] as Map);
+    } catch (_) {
+      bad++;
+    }
     contacted.addAll(readEach(data['contacted'], RecentPerson.fromJson, () => bad++));
     knownPeople.addAll(readEach(data['known_people'], KnownPerson.fromJson, () => bad++));
     if (data['history'] is List) _oldHistory = data['history'];
@@ -183,6 +190,7 @@ class Store {
       if (_oldHistory.isNotEmpty) 'history': _oldHistory,
       if (contacted.isNotEmpty) 'contacted': contacted,
       if (knownPeople.isNotEmpty) 'known_people': knownPeople,
+      'city': ?city?.toJson(),
       'protocols': protocols,
       'planner': planner.toJson(),
       'triage': triage.toJson(),
