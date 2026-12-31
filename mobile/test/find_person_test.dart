@@ -743,6 +743,17 @@ void main() {
         expect(told(), {'Amma': 'Lakshmi Devi'});
       });
 
+      test('when Lakshmi Devi is saved with another name now, she asks about that one, and one yes is enough', () async {
+        await turn('Amma is Lakshmi Devi', [whoIs('Amma', 'Lakshmi Devi'), const Say('Okay.')]);
+        saved!.last = contact('Home', '9000000002');
+        await turn('call Amma', [call('Amma'), const Say("I didn't find Amma, but I found Home. Is that the right one?")]);
+        expect(told()['will_do'], contains("I didn't find Amma, but I found Home. Is that the right one?"));
+        expect(opened, isEmpty);
+        await turn('yes', [call('Home'), const Say('Tap call.')]);
+        await turn('call Amma', [call('Amma'), const Say('Tap call.')]);
+        expect(opened, hasLength(2));
+      });
+
       test('the Brain cannot make it up', () async {
         await turn('good morning', [whoIs('Amma', 'Lakshmi Devi'), const Say('Good morning.')]);
         expect(told()['error'], isNotNull);
