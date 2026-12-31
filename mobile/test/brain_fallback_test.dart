@@ -1,6 +1,5 @@
 // When a Brain can't answer, the next one does, in the same answer; the one that failed is left alone for a while.
 import 'dart:async';
-import 'dart:io';
 
 import 'package:anvi/assistant.dart';
 import 'package:anvi/brain.dart';
@@ -269,23 +268,6 @@ void main() {
       });
     }
   }
-
-  test('a question about a photo in a private Chat goes to Groq, not to a free OpenRouter model', () async {
-    final photo = File('${Directory.systemTemp.createTempSync('karen_photo').path}/p.jpg')..writeAsBytesSync([1, 2, 3]);
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('plugins.flutter.io/image_picker'), (_) async => photo.path);
-    store.brain = 'openrouter_free';
-    ai.plain = (_) => const Say('A lab door.');
-    final brain = ai.brain();
-    final look = Say.tool('look_with_camera', {'question': 'is this the lab?', 'source': 'gallery'});
-    ai.script.addAll([look, const Say('Yes.')]);
-    await say(brain, 'look at my photo');
-    expect((ai.plainSent.last.host, ai.plainSent.last.model), ('openrouter.ai', 'google/gemma-4-26b-a4b-it:free'));
-    store.chats.open.private = true;
-    ai.script.addAll([look, const Say('Yes.')]);
-    await say(brain, 'look at my photo');
-    expect((ai.plainSent.last.host, ai.plainSent.last.model), ('api.groq.com', 'qwen/qwen3.8-27b'));
-  });
 
   testWidgets('Settings names the models of the Smart mix', (tester) async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(

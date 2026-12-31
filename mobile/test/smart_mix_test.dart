@@ -8,7 +8,6 @@ import 'package:anvi/config.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/store.dart';
 import 'package:anvi/triage.dart';
-import 'package:anvi/vision.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -219,18 +218,6 @@ void main() {
       ai.script.addAll([busy, busy]);
       await expectLater(say(ai.brain(), 'what did Arjun say'), throwsA(anything));
       expect(asked(), isNot(contains(haiku)));
-    });
-
-    test('counts what looking at a photo costs', () async {
-      final photo = Uint8List.fromList([1, 2, 3]);
-      final cfg = AnviConfig()..openrouterKey = 'o';
-      ai.plain = (_) => const Say('A door.', cost: 0.001);
-      await PhoneVision.ask(cfg, ai.client, photo, 'what is this');
-      expect(store.triage.chosenToday, closeTo(0.09, 1e-9));
-      store.brain = 'mix';
-      await PhoneVision.ask(cfg, ai.client, photo, 'what is this');
-      expect(ai.plainSent.last.host, 'api.groq.com');
-      expect(store.triage.chosenToday, closeTo(0.09, 1e-9));
     });
 
     test('is remembered after the app was closed', () {

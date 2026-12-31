@@ -310,8 +310,9 @@ class Brain {
   /// One conversation turn: streams text, tool, step and status events.
   _TurnState? _openTurn;
 
-  /// [screen] is what the user was looking at when they asked from Karen's icon.
-  Stream<BrainEvent> ask(String userText, {Future<ScreenText>? screen}) async* {
+  /// [screen] is what the user was looking at when they asked from Karen's icon. [shared]: [userText] is what another app
+  /// shared to her, so it is private, and nothing in it is a wish of the user.
+  Stream<BrainEvent> ask(String userText, {Future<ScreenText>? screen, bool shared = false}) async* {
     _turn++;
     _screen = screen;
     // the user spoke over the previous answer, which may still be finishing: close it off first,
@@ -323,20 +324,22 @@ class Brain {
         ..cancelled = true
         ..turn.interrupted = true;
     }
+    final said = shared ? '' : userText; // the user's own words
     final chat = _chats.open;
+    if (shared) chat.private = true;
     final turn = Turn(at: DateTime.now(), you: userText);
     final me = _openTurn = _TurnState(turn, chat.private);
     _usePc = false;
-    _groups = {...groupsFor(userText, chat.turns, (t) => _used[t] ?? const {})};
+    _groups = {ToolGroup.core, if (!shared) ...groupsFor(said, chat.turns, (t) => _used[t] ?? const {})};
     if (chat.turns.isEmpty) tools.startOver();
-    _noWeb = onlyAboutHerBrain(userText) && !tools.expectingWords(_turn);
+    _noWeb = onlyAboutHerBrain(said) && !tools.expectingWords(_turn);
     if (tools.expectingWords(_turn)) _groups.add(ToolGroup.people);
-    if (_groups.contains(ToolGroup.laptop) || (_lastTurnUsedPc && _shortReply.hasMatch(userText))) await _addLaptop();
+    if (_groups.contains(ToolGroup.laptop) || (_lastTurnUsedPc && _shortReply.hasMatch(said))) await _addLaptop();
     final steps = <(String, String)>[];
     var usedPc = false;
     final lastReply = chat.turns.lastOrNull?.forBrain ?? '';
     chat.turns.add(turn);
-    final triggered = Store.instance.protocolIn(userText);
+    final triggered = Store.instance.protocolIn(said);
     if (triggered != null) await _addForSteps(triggered['steps'] as List);
     final convo = await _conversation(chat, userText);
     final quoted = <String>[]; // message words the tools gave for this answer
@@ -344,7 +347,7 @@ class Brain {
     final turnStart = convo.length - 1;
     final executed = <String>{};
     var maxSteps = _maxSteps;
-    var work = _asksForSteps(userText); // with several steps, as far as is known by now
+    var work = _asksForSteps(said); // with several steps, as far as is known by now
     var rounds = 0; // of tools that did something
     void startProtocol(Map p) {
       if ((p['steps'] as List).length > 1) work = true;
@@ -360,9 +363,9 @@ class Brain {
             'carry out every step.',
       });
     }
-    if (await tools.goOn(_turn, userText, lastReply) case final who?) convo.add({'role': 'system', 'content': who});
+    if (await tools.goOn(_turn, said, lastReply) case final who?) convo.add({'role': 'system', 'content': who});
     // A greeting asks for nothing: with no tools, it can't restart an earlier request from this Chat.
-    final onlyGreeting = isBareGreeting(userText, Store.instance.wakeWord) && !tools.expectingWords(_turn);
+    final onlyGreeting = isBareGreeting(said, Store.instance.wakeWord) && !tools.expectingWords(_turn);
     if (onlyGreeting) {
       convo.add({
         'role': 'system',
@@ -370,7 +373,7 @@ class Brain {
             "don't go on with an earlier request.",
       });
     }
-    final wantsAction = _actionRequest.hasMatch(userText) || triggered != null;
+    final wantsAction = _actionRequest.hasMatch(said) || triggered != null;
     var finalText = '';
     var noTools = false;
     var nudged = false;
@@ -495,7 +498,7 @@ class Brain {
               ? ScreenTools.unreadable((await screen)?.problem ?? 'off')
               : _noWeb && c['name'] == _webSearch
                   ? {'error': 'not for this: the answer is in the facts about your Brain'}
-                  : await tools.run(c['name']!, args, userText, _turn, lastReply, saying: finalText, private: me.private);
+                  : await tools.run(c['name']!, args, said, _turn, lastReply, saying: finalText);
           if (c['name'] == ChatTools.name && !identical(_chats.open, openBefore)) moved = '${args['action']}';
           if (c['name'] == 'run_protocol' && result['steps'] is List) {
             startProtocol(result);

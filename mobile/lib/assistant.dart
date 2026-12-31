@@ -15,6 +15,7 @@ import 'orb.dart';
 import 'phone_assistant.dart';
 import 'screen.dart';
 import 'screen_tools.dart';
+import 'shared.dart';
 import 'sounds.dart';
 import 'store.dart';
 import 'tools.dart';
@@ -472,7 +473,17 @@ class Assistant extends ChangeNotifier {
   };
   bool _leaving = false;
 
-  Future<void> ask(String text, {Future<ScreenText>? screen}) async {
+  /// Something the user shared to Karen from another app: `text`, and `files` with a name, type and path.
+  Future<void> askAboutShared(Map<String, dynamic> shared) async {
+    final question = await SharedThings.question(shared, cfg, client, tools.pc, onStatus: (what) {
+      detail = what;
+      notifyListeners();
+    });
+    if (question != null) await ask(question, shared: true);
+  }
+
+  /// [shared]: [text] is what another app shared to Karen, not the user's own words.
+  Future<void> ask(String text, {Future<ScreenText>? screen, bool shared = false}) async {
     if (_closed) return;
     final gen = ++_gen;
     _leaving = false;
@@ -516,7 +527,7 @@ class Assistant extends ChangeNotifier {
     }
 
     try {
-      await for (final event in brain.ask(text, screen: screen)) {
+      await for (final event in brain.ask(text, screen: screen, shared: shared)) {
         if (gen != _gen) return; // interrupted: leaving the loop cancels the stream
         switch (event) {
           case TextDelta(:final text):

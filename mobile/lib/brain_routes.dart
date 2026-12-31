@@ -83,6 +83,17 @@ enum Trouble {
         gone => '$service no longer has the model I use',
       };
 
+  /// What the user can do about it.
+  String advice(String service) => switch (this) {
+        busy || down => 'Try again in a minute.',
+        unreachable => 'Check the internet and try again.',
+        refused => 'Try asking it another way.',
+        dayLimit => 'Try again tomorrow.',
+        credit => 'Add credit at $service.',
+        key => 'Scan the setup code again.',
+        gone => 'I need an update for that.',
+      };
+
   /// Why [brain] didn't give an earlier answer, for the Brain to tell the user.
   String then(String brain) => switch (this) {
         busy => '$brain was busy',
