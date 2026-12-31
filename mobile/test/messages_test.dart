@@ -44,6 +44,14 @@ void main() {
     expect(got.last.replyKey, 'k42');
   });
 
+  test('the people of recent chats come with the time, and anything unreadable is left out', () async {
+    answer((call) => call.method == 'peopleSeen'
+        ? [{'name': 'Nandan Sai', 'at': DateTime(2026, 12, 30, 9).millisecondsSinceEpoch}, {'name': null, 'at': 1}, 'x']
+        : null);
+    final seen = await ChannelMessageSource().peopleSeen();
+    expect([for (final p in seen) (p.name, p.at, p.isChat)], [('Nandan Sai', DateTime(2026, 12, 30, 9), true)]);
+  });
+
   test('choosing chats, forgetting and sending a reply go through the channel', () async {
     answer((call) => switch (call.method) {
           'chatsSeen' => ['CSE-B class 2026', 'Amma'],

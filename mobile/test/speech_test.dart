@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:anvi/config.dart';
 import 'package:anvi/voice.dart';
+import 'package:audioplayers/audioplayers.dart' show AudioPlayer;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -17,6 +18,15 @@ final mp3 = Uint8List.fromList([1, 2, 3]);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  // the audio plugin sets itself up once for all players: outside the tests' own time, or it ends with one test
+  setUpAll(() {
+    for (final name in ['xyz.luan/audioplayers.global', 'xyz.luan/audioplayers.global/events']) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(MethodChannel(name), (_) async => null);
+    }
+    return AudioPlayer.global.ensureInitialized();
+  });
 
   group('saying clips', () {
     late FakeSpeaker phone;
@@ -107,7 +117,7 @@ void main() {
       }
       messenger.setMockMethodCallHandler(const MethodChannel('xyz.luan/audioplayers.global/events'), (_) async => null);
       messenger.setMockMethodCallHandler(channel, (call) async {
-        calls.add(call.method);
+        if (call.method != 'getCurrentPosition') calls.add(call.method); // asked all the time
         playerId = call.arguments['playerId'];
         if (call.method == 'create') {
           messenger.setMockMethodCallHandler(MethodChannel('xyz.luan/audioplayers/events/$playerId'), (_) async => null);
@@ -119,25 +129,48 @@ void main() {
       });
     });
 
-    PhoneSpeaker speaker() =>
-        PhoneSpeaker(startWait: const Duration(milliseconds: 80), stallWait: const Duration(milliseconds: 160));
+    // All in the test's own time, with the waits the phone has: a slow computer changes nothing.
+    /// Plays a clip, and tells how it ended: true, false or the error; null while it is still being waited for.
+    Future<Object? Function()> play(WidgetTester tester) async {
+      Object? ended;
+      PhoneSpeaker().play(mp3).then<void>((toTheEnd) => ended = toTheEnd, onError: (Object e) => ended = e);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero)); // the plugin's own setup
+      return () => ended;
+    }
 
-    test('a clip that plays to the end', () async {
-      position = () => const Duration(milliseconds: 500);
-      final played = speaker().play(mp3);
-      Timer(const Duration(milliseconds: 60), () => event({'event': 'audio.onComplete'}));
-      expect(await played, isTrue);
+    Future<void> seconds(WidgetTester tester, int n) async {
+      for (var i = 0; i < n * 4; i++) {
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+    }
+
+    testWidgets('a clip that plays to the end, however long', (tester) async {
+      var at = Duration.zero;
+      position = () => at += const Duration(milliseconds: 100);
+      final ended = await play(tester);
+      await seconds(tester, 30);
+      expect(ended(), isNull);
+      await event({'event': 'audio.onComplete'});
+      await tester.pump();
+      expect(ended(), isTrue);
     });
 
-    test('Android refusing the speaker is a failure, not an endless wait', () async {
-      await expectLater(
-          speaker().play(mp3).timeout(const Duration(seconds: 3)), throwsA(isA<AnviError>()));
+    testWidgets('Android refusing the speaker is a failure, not an endless wait', (tester) async {
+      final ended = await play(tester);
+      await seconds(tester, 3);
+      expect(ended(), isNull); // it may still start
+      await seconds(tester, 3);
+      expect(ended(), isA<AnviError>());
       expect(calls.last, isNot('resume')); // stopped, so it can't start late
     });
 
-    test('another app taking the speaker part-way is not waited for forever', () async {
+    testWidgets('another app taking the speaker part-way is not waited for forever', (tester) async {
       position = () => const Duration(milliseconds: 500);
-      expect(await speaker().play(mp3).timeout(const Duration(seconds: 3)), isFalse);
+      final ended = await play(tester);
+      await seconds(tester, 9);
+      expect(ended(), isNull); // a slow moment is not the end
+      await seconds(tester, 3);
+      expect(ended(), isFalse);
       expect(calls.last, 'stop'); // so it doesn't resume by itself later
     });
   });
@@ -171,26 +204,31 @@ void main() {
     });
     tearDown(() => messenger.setMockMethodCallHandler(voice, null));
 
-    PhoneSpeaker speaker() => PhoneSpeaker(voiceIdle: const Duration(milliseconds: 80));
+    PhoneSpeaker speaker() => PhoneSpeaker();
 
-    test('is not started until Karen first needs it', () async {
-      final phone = speaker();
-      await phone.stop();
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+    testWidgets('is not started until Karen first needs it', (tester) async {
+      final phone = await tester.runAsync(() async {
+        final phone = speaker();
+        await phone.stop();
+        return phone;
+      }) as PhoneSpeaker;
+      await tester.pump(const Duration(seconds: 40));
       expect(calls.where((c) => c.startsWith('say') || c == 'shutdown'), isEmpty);
       await phone.say('hello');
       expect(calls.last, 'say');
+      await tester.pump(const Duration(seconds: 31));
     });
 
-    test('is closed after a quiet spell, and started again for the next line', () async {
+    testWidgets('is closed after a quiet spell, and started again for the next line', (tester) async {
       final phone = speaker();
       await phone.say('one');
       await phone.say('two');
       expect(calls, ['say', 'say']); // still open between lines
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(seconds: 31));
       expect(calls.last, 'shutdown');
       await phone.say('three');
       expect(calls.last, 'say');
+      await tester.pump(const Duration(seconds: 31));
     });
 
     test('reads Telugu with a Telugu voice, and says so when the phone has none', () async {

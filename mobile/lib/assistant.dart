@@ -47,6 +47,10 @@ const _sleepWords = {
   'you', 'that', 's', 'all', 'please', 'now', 'shut', 'down', 'standby', 'pause', 'the', 'a'
 };
 
+/// A word at the start that may be "Karen" misheard: she stays asleep, but Diagnostics shows it, so that the
+/// spellings speech-to-text really gives can be added to [_karenRe].
+final _alikeRe = RegExp(r'^ +(?:(?:hey|hi|hello|ok|okay) )*([kcgq][a-z]*r[a-z]*) ');
+
 String _normalize(String t) => ' ${t.toLowerCase().replaceAll(RegExp(r'[^a-z\s]'), ' ').replaceAll(RegExp(r'\s+'), ' ')} ';
 bool hasWakeWord(String t) => _wakeRe.hasMatch(_normalize(t));
 
@@ -215,6 +219,7 @@ class Assistant extends ChangeNotifier {
 
   Future<void> _onWakeCandidate(Uint8List wav) async {
     if (awake) return;
+    if (_nextWake case (final older, _)) mic.forget(older);
     _nextWake = (wav, _gen);
     if (_checkingWake) return;
     _checkingWake = true;
@@ -226,19 +231,38 @@ class Assistant extends ChangeNotifier {
       notifyListeners(); // it may have changed the status line
       if (awake || gen != _gen) continue;
       final request = text == null ? null : wakeRequest(text, onScreen: !_offScreen);
+      if (request == null) {
+        mic.forget(wav);
+        if (text != null) _noteIfAlike(text);
+        continue;
+      }
       // not waited for: she may be asleep again, and listening, before that request is over
-      if (request != null) unawaited(wakeUp(request).catchError((Object e) => Diag.error('waking up: $e')));
+      unawaited(wakeUp(request, wav).catchError((Object e) => Diag.error('waking up: $e')));
     }
     _checkingWake = false;
   }
 
-  Future<void> wakeUp([String request = '']) async {
+  void _noteIfAlike(String text) {
+    if (_wakeRe != _karenRe) return; // another name was chosen in settings
+    final word = _alikeRe.firstMatch(_normalize(text))?.group(1);
+    if (word != null) Diag.wakeChecks.soundedAlike(word);
+  }
+
+  /// [heard] is the recording that woke her. When it is only the start of a long sentence, she takes the request
+  /// from the whole of it, which may still be going on.
+  Future<void> wakeUp([String request = '', Uint8List? heard]) async {
     if (awake) return;
     awake = true;
     passive = false;
     Sounds.play('wake');
     HapticFeedback.mediumImpact();
     WakelockPlus.enable().catchError((_) {}); // no screen when running in the background
+    if (heard != null && mic.isCut(heard)) {
+      await listen();
+      if (!awake || mode != OrbMode.listening) return;
+      mic.onUtterance = (whole) => _onUtterance(whole, wokeHer: true);
+      return mic.giveWhole(heard);
+    }
     if (request.isNotEmpty) {
       await mic.stop();
       return ask(request);
@@ -420,14 +444,16 @@ class Assistant extends ChangeNotifier {
     _resting = null;
   }
 
-  Future<void> _onUtterance(Uint8List wav) async {
+  /// [wokeHer]: this is the whole of a sentence with her name in it, said while she slept.
+  Future<void> _onUtterance(Uint8List wav, {bool wokeHer = false}) async {
     if (!awake || mode != OrbMode.listening) return;
     final gen = ++_gen;
     _setMode(OrbMode.thinking);
     await mic.stop(); // no echo, and replies play on the loudspeaker
     try {
-      final text = await deepgram.transcribe(wav);
+      var text = await deepgram.transcribe(wav);
       if (gen != _gen) return;
+      if (wokeHer) text = wakeRequest(text, onScreen: true) ?? text; // her name alone doesn't send her back to sleep
       if (text.isEmpty) return listen();
       if (isSleepCommand(text)) {
         you = text;

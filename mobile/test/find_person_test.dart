@@ -6,6 +6,8 @@ import 'package:anvi/brain.dart';
 import 'package:anvi/chats.dart';
 import 'package:anvi/diag.dart';
 import 'package:anvi/message_guard.dart';
+import 'package:anvi/message_tools.dart';
+import 'package:anvi/messages.dart';
 import 'package:anvi/people.dart';
 import 'package:anvi/planner.dart';
 import 'package:anvi/store.dart';
@@ -15,10 +17,25 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'scripted_brain.dart';
 
+/// The people of recent WhatsApp chats, as the phone keeps them. Anything else asked of it fails the test.
+class FakeChats implements MessageSource {
+  final Map<String, DateTime> people;
+  FakeChats(this.people);
+  final asked = <Symbol>[];
+
+  @override
+  Future<List<RecentPerson>> peopleSeen() async => [for (final p in people.entries) RecentPerson(p.key, p.value)];
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    asked.add(invocation.memberName);
+    throw StateError('not for finding a person: ${invocation.memberName}');
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final store = Store.instance;
-  final realOpen = PhoneActions.open, realContacts = Tools.contacts;
+  final realOpen = PhoneActions.open, realContacts = Tools.contacts, realMessages = MessageTools.source;
   late ScriptedBrain ai;
   late Brain karen;
   late List<Uri> opened;
@@ -35,18 +52,22 @@ void main() {
     };
     saved = [contact('Amma', '9000000001'), contact('Nandan Sai', '98765 43210'), contact('Lakshmi Devi', '9000000002')];
     Tools.contacts = ({ask = true}) async => saved;
+    MessageTools.source = FakeChats({});
     store
       ..brain = 'groq'
       ..planner = Planner()
       ..triage = TriageState()
       ..chats = ChatStore();
     store.protocols.clear();
+    store.contacted.clear();
     ai = ScriptedBrain();
     karen = ai.brain();
   });
   tearDown(() {
     PhoneActions.open = realOpen;
     Tools.contacts = realContacts;
+    MessageTools.source = realMessages;
+    store.contacted.clear();
     store.chats = ChatStore();
     store.protocols.clear();
   });
@@ -248,6 +269,317 @@ void main() {
     expect(opened.single.queryParameters['text'], 'hi');
   });
 
+  group('choosing between several people:', () {
+    const which = 'I found Nandan Sai, Nandan Kumar and Nandan Rao. Which one shall I send "hi" to?';
+    setUp(() => saved!.addAll([
+          contact('Nandan Kumar', '9000000011'), contact('Nandan Rao', '9000000012'), contact('Nandan Iyer', '9000000013'), //
+        ]));
+
+    Future<void> asked([String karen = which]) {
+      store.contacted.clear(); // or the one from before would be asked about first
+      return turn('send hi to Nandan', [whatsapp('Nandan', 'hi'), Say(karen)]);
+    }
+
+    /// What the Brain was told together with the user's answer.
+    String note() {
+      final last = ai.sent.last.messages.lastWhere((m) => m['role'] != 'assistant' && m['role'] != 'tool');
+      return last['role'] == 'system' ? '${last['content']}' : '';
+    }
+
+    test('she asks with the names and the words, and "the second one" opens that chat with them', () async {
+      await asked();
+      expect(told()['will_do'], contains(which));
+      await turn('the second one', [whatsapp('Nandan Kumar'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000011');
+      expect(opened.single.queryParameters['text'], 'hi');
+    });
+
+    test('the answer decides, not the Brain: a place, a name, or both, in three languages', () async {
+      for (final (you, number) in [
+        ('second', '9000000011'), ('2', '9000000011'), ('Number two, please.', '9000000011'), ('the first one', '9876543210'),
+        ('the last one', '9000000012'), ('send it to the third one', '9000000012'), ('no, the second one', '9000000011'),
+        ('రెండోది', '9000000011'), ('మొదటి వాడికి', '9876543210'), ('दूसरा वाला', '9000000011'), ('rendodi', '9000000011'),
+        ('Kumar', '9000000011'), ('Nandan Kumar', '9000000011'), ('I mean Kumaar', '9000000011'), ('కుమార్', '9000000011'),
+        ('not Sai, Rao', '9000000012'), ('yes, Rao', '9000000012'), //
+      ]) {
+        opened.clear();
+        await store.chats.startNew();
+        await asked();
+        await turn(you, [whatsapp('Nandan Sai', 'Hello there!', true), const Say('Tap send.')]);
+        expect(opened.map((u) => '${u.path} ${u.queryParameters['text']}'), ['/91$number hi'], reason: you);
+      }
+    });
+
+    test('the place is the one in which she read them out', () async {
+      await asked('Which one: Nandan Rao, Kumar, or Sai?');
+      await turn('the first one', [whatsapp('Nandan Sai', 'hi'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000012');
+    });
+
+    test('nothing opens for a place she never read out, or an answer about something else', () async {
+      for (final (karen, you) in [
+        ('Which Nandan?', 'the second one'), (which, 'one second'), (which, 'the fourth one'), (which, 'yes'), (which, 'no'),
+        (which, 'open YouTube on the second one'), (which, 'what is the time'), (which, 'not Sai'), //
+      ]) {
+        await store.chats.startNew();
+        await asked(karen);
+        await turn(you, [whatsapp('Nandan Kumar', 'hi', true), const Say('Hm?')]);
+        expect(opened, isEmpty, reason: '$karen $you');
+      }
+    });
+
+    test('"none of them" reads out the next', () async {
+      await asked();
+      await turn('none of them', [const Say('Do you mean Nandan Iyer? Shall I send "hi"?')]);
+      expect(note(), contains('Do you mean Nandan Iyer? Shall I send "hi"?'));
+      await turn('yes', [whatsapp('Nandan Iyer'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000013');
+      expect(opened.single.queryParameters['text'], 'hi');
+    });
+
+    test('a name that still fits two is asked about again', () async {
+      saved!.add(contact('Nandan Kumar Reddy', '9000000014'));
+      saved!.removeWhere((c) => c.name == 'Nandan Rao' || c.name == 'Nandan Iyer');
+      await asked('Nandan Sai, Nandan Kumar or Nandan Kumar Reddy?');
+      await turn('Reddy', [whatsapp('Nandan'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000014');
+    });
+
+    test('words Karen wrote are kept through the choice too, once she has read them out', () async {
+      const draft = 'Congratulations on the new job!';
+      await turn('congratulate Nandan and send it on WhatsApp',
+          [whatsapp('Nandan', draft), const Say('Nandan Sai, Nandan Kumar or Nandan Rao? Which one shall I send "$draft" to?')]);
+      await turn('the third', [whatsapp('Nandan Rao'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000012');
+      expect(opened.single.queryParameters['text'], draft);
+    });
+
+    test('other words may come with the choice', () async {
+      await asked();
+      await turn("the second one, tell him I'm late", [whatsapp('Nandan Kumar', "I'm late"), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000011');
+      expect(opened.single.queryParameters['text'], "I'm late");
+
+      opened.clear();
+      await asked();
+      await turn("no, Rao. Tell him I'm late", [whatsapp('Nandan Rao', "I'm late"), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000012');
+      expect(opened.single.queryParameters['text'], "I'm late");
+
+      opened.clear();
+      await asked();
+      await turn("the second one, and tell him that I can't come", [whatsapp('Nandan Kumar', 'I am coming!'), const Say('Shall I send "I am coming!"?')]);
+      expect(opened, isEmpty, reason: 'not what they said, so she reads it out');
+    });
+
+    test('calls and "what\'s the number?" as well', () async {
+      await turn('call Nandan', [call('Nandan'), const Say('Nandan Sai, Nandan Kumar or Nandan Rao?')]);
+      expect(told()['will_do'], contains('Which one shall I call?'));
+      await turn('the second one', [call('Nandan'), const Say('Tap call.')]);
+      expect(opened.single.toString(), 'tel:9000000011');
+      store.contacted.clear();
+      await turn("what's Nandan's number?", [lookUp('Nandan'), const Say('Nandan Sai, Nandan Kumar or Nandan Rao?')]);
+      await turn('Rao', [lookUp('Nandan'), const Say('9000000012')]);
+      expect(told()['contacts'], [{'name': 'Nandan Rao', 'numbers': ['9000000012']}]);
+    });
+
+    test('an exact full name wins without a question', () async {
+      saved!.add(contact('Nandan', '9000000015'));
+      await turn('send hi to Nandan', [whatsapp('Nandan', 'hi'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000015');
+    });
+  });
+
+  group('when it is not the right one:', () {
+    Future<void> asked() {
+      store.contacted.clear();
+      return turn('send hi to Nandan', [whatsapp('Nandan', 'hi'), const Say(question)]);
+    }
+
+    String note() => '${ai.sent.last.messages.lastWhere((m) => m['role'] == 'system')['content']}';
+
+    test('"no, the other one" gives the next match, and the message is kept', () async {
+      saved!.addAll([contact('Nandhan Kumar', '9000000011'), contact('Chandan', '9000000012')]);
+      for (final no in ['no, the other one', 'another one', 'not him, someone else', 'కాదు, ఇంకొకరు', 'नहीं, दूसरा']) {
+        opened.clear();
+        await store.chats.startNew();
+        await asked();
+        await turn(no, [const Say('Do you mean Nandhan Kumar? Shall I send "hi"?')]);
+        expect(note(), contains('Do you mean Nandhan Kumar? Shall I send "hi"?'), reason: no);
+        expect(opened, isEmpty);
+        await turn('yes', [whatsapp('Nandan'), const Say('Tap send.')]);
+        expect(opened.map((u) => '${u.path} ${u.queryParameters['text']}'), ['/919000000011 hi'], reason: no);
+      }
+    });
+
+    test('whatever the Brain calls after "the other one", nothing opens before a yes', () async {
+      saved!.add(contact('Nandhan Kumar', '9000000011'));
+      await asked();
+      await turn('no, the other one', [
+        whatsapp('Nandan Sai', 'hi', true), whatsapp('Nandhan Kumar', 'hi', true), call('Nandan'), //
+        const Say('Do you mean Nandhan Kumar? Shall I send "hi"?'),
+      ]);
+      expect(opened, isEmpty);
+      expect(told()['will_do'], contains('Nandhan Kumar'));
+    });
+
+    test('after the last match she says there is nobody else, and a name still goes on with the message', () async {
+      await asked();
+      await turn('no, the other one', [const Say('There is nobody else like that. What is the full name?')]);
+      expect(note(), contains('nobody else'));
+      await turn('Lakshmi Devi', [whatsapp('Lakshmi Devi'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000002');
+      expect(opened.single.queryParameters['text'], 'hi');
+    });
+
+    test('"no, Nandan Kumar" goes to him, whatever name the Brain gives', () async {
+      saved!.add(contact('Nandan Kumar', '9000000011'));
+      Tools.contacts = ({ask = true}) async => [saved!.last, ...saved!.take(3)];
+      for (final no in ['no, Nandan Kumar', 'No. Nandan Kumar.', 'Nandan Kumar', 'I said Nandan Kumar', 'नहीं, नंदन कुमार']) {
+        opened.clear();
+        await store.chats.startNew();
+        await turn('send hi to Nandan Sai Teja', [whatsapp('Nandan Sai Teja', 'hi'), const Say(question)]);
+        await turn(no, [whatsapp('Nandan Sai', 'hi', true), const Say('Tap send.')]);
+        expect(opened.map((u) => '${u.path} ${u.queryParameters['text']}'), ['/919000000011 hi'], reason: no);
+      }
+    });
+
+    test('"no, Ramesh" is asked about when he is saved as Ramesh Babu', () async {
+      saved!.add(contact('Ramesh Babu', '9000000011'));
+      await asked();
+      await turn('no, Ramesh', [const Say('I found Ramesh Babu. Shall I send "hi"?')]);
+      expect(note(), contains('I didn\'t find Ramesh, but I found Ramesh Babu. Is that the right one? Shall I send "hi"?'));
+      expect(opened, isEmpty);
+      await turn('yes', [whatsapp('Ramesh Babu'), const Say('Tap send.')]);
+      expect(opened.single.queryParameters['text'], 'hi');
+    });
+
+    test('"no, Nandan Sai" and "call him" open nothing by themselves', () async {
+      for (final (you, step) in [
+        ('no, Nandan Sai', whatsapp('Nandan Sai', 'hi', true)), ('not Nandan Sai', whatsapp('Nandan Sai', 'hi', true)), ('call him', call('Nandan Sai')), //
+      ]) {
+        await store.chats.startNew();
+        await asked();
+        await turn(you, [step, const Say('Do you mean Nandan Sai?')]);
+        expect(opened, isEmpty, reason: you);
+      }
+    });
+
+    test('a new request right after the question is not taken for an answer', () async {
+      saved!.add(contact('Ramesh Babu', '9000000011'));
+      await turn("what's Nandan's number?", [lookUp('Nandan'), const Say('I found Nandan Sai. Is that the right one?')]);
+      await turn('send hello to Ramesh Babu', [whatsapp('Ramesh Babu', 'hello'), const Say('Tap send.')]);
+      expect(opened.single.queryParameters['text'], 'hello');
+      opened.clear();
+      await asked();
+      await turn('send good night to Ramesh Babu', [whatsapp('Ramesh Babu', 'good night'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000011');
+      expect(opened.single.queryParameters['text'], 'good night');
+    });
+
+    test('a plain no is no question about the same person again', () async {
+      await asked();
+      await turn('no', [whatsapp('Nandan', 'hi', true), const Say('Okay. Who then?')]);
+      expect(opened, isEmpty);
+      expect(told()['error'], contains('nobody else'));
+    });
+
+    test('the person of the request before is not used for another name', () async {
+      saved!.add(contact('Nandan Kumar', '9000000011'));
+      saved!.removeAt(1);
+      saved!.add(contact('Nandan Sai', '9876543210'));
+      await turn('WhatsApp Nandan Sai Teja', [whatsapp('Nandan Sai Teja'), const Say('Nandan Sai or Nandan Kumar?')]);
+      await turn('Sai', [whatsapp('Nandan Sai'), const Say('What should I say to Nandan Sai?')]);
+      await turn('say hi to Nandan Kumar', [whatsapp('Nandan Kumar', 'hi'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000011');
+    });
+  });
+
+  group('recent chats first:', () {
+    late FakeChats chats;
+    void recently(List<String> names) =>
+        MessageTools.source = chats = FakeChats({for (final (i, n) in names.indexed) n: DateTime.now().subtract(Duration(hours: i + 1))});
+    setUp(() => saved!.addAll([contact('Nandan Kumar', '9000000011'), contact('Nandan Rao', '9000000012'), contact('Nandan Iyer', '9000000013')]));
+
+    test('the Nandan of a recent chat is asked about before those the user never messages', () async {
+      recently(['Nandan Rao', 'Amma']);
+      await turn('send hi to Nandan', [whatsapp('Nandan', 'hi'), const Say('I found Nandan Rao. Shall I send "hi"?')]);
+      expect(told()['will_do'], contains('I found Nandan Rao. Is that the right one?'));
+      expect(opened, isEmpty);
+      await turn('no, the other one', [const Say('Do you mean Nandan Sai? Shall I send "hi"?')]);
+      await turn('yes', [whatsapp('Nandan'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919876543210');
+    });
+
+    test('several recent ones: the latest is read out first, and the others come after them', () async {
+      recently(['Nandan Iyer', 'Nandan Kumar']);
+      await turn('call Nandan', [call('Nandan'), const Say('Nandan Iyer or Nandan Kumar?')]);
+      expect(told()['choose'], ['Nandan Iyer', 'Nandan Kumar']);
+      await turn('none of them', [const Say('Nandan Sai or Nandan Rao?')]);
+      await turn('the first one', [call('Nandan'), const Say('Tap call.')]);
+      expect(opened.single.toString(), 'tel:9876543210');
+    });
+
+    test('someone Karen called or messaged for the user counts as recent, also after a restart', () async {
+      await turn('call Nandan Iyer', [call('Nandan Iyer'), const Say('Tap call.')]);
+      await turn('send hi to Nandan Rao', [whatsapp('Nandan Rao', 'hi'), const Say('Tap send.')]);
+      final kept = jsonEncode(store.contacted);
+      store.contacted
+        ..clear()
+        ..addAll([for (final p in jsonDecode(kept) as List) RecentPerson.fromJson(p)]);
+      await turn('send hi to Nandan', [whatsapp('Nandan', 'hi'), const Say('Which one?')]);
+      expect(told()['choose'], ['Nandan Rao', 'Nandan Iyer']);
+    });
+
+    test('a chat with someone who is not in the contacts: she has no number, and says so', () async {
+      recently(['Harish Verma', 'Nandan Reddy']);
+      for (final (who, name) in [('Harish', 'Harish Verma'), ('Nandan Reddy', 'Nandan Reddy')]) {
+        for (final step in [whatsapp(who, 'hi'), call(who), lookUp(who)]) {
+          await store.chats.startNew();
+          await turn('message or call $who', [step, const Say('I have no number for them.')]);
+          expect(told()['error'], allOf(contains(name), contains('no number')));
+        }
+      }
+      expect(opened, isEmpty);
+      await turn('send hi to Nandan', [whatsapp('Nandan', 'hi'), const Say('Which one?')]);
+      expect(told()['choose'], ['Nandan Sai', 'Nandan Kumar', 'Nandan Rao'], reason: 'those she can write to');
+      await turn('no, Harish', [whatsapp('Harish', 'hi'), const Say('I have no number for Harish Verma. Who else?')]);
+      expect(told()['error'], contains('Harish Verma'));
+      await turn('Lakshmi Devi', [whatsapp('Lakshmi Devi'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000002');
+      expect(opened.single.queryParameters['text'], 'hi');
+    });
+
+    test('no message is read for it, no chat is chosen, and it works without notification access', () async {
+      recently(['Nandan Rao']);
+      await turn('send hi to Nandan', [whatsapp('Nandan', 'hi'), const Say('I found Nandan Rao. Shall I send "hi"?')]);
+      await turn('yes', [whatsapp('Nandan Rao'), const Say('Tap send.')]);
+      expect(opened, hasLength(1));
+      expect(chats.asked, isEmpty);
+      expect('${ai.sent.map((s) => s.messages)}', isNot(contains('Iyer')));
+
+      MessageTools.source = realMessages; // nothing answers on the channel here
+      store.contacted.clear();
+      await turn('send hi to Nandan', [whatsapp('Nandan', 'hi'), const Say('Which one?')]);
+      expect(told()['choose'], hasLength(3));
+    });
+
+    test('an exact full name still wins, and so does a better match', () async {
+      recently(['Nandan Rao', 'Chandan']);
+      saved!.addAll([contact('Nandan', '9000000015'), contact('Chandan', '9000000016')]);
+      await turn('send hi to Nandan', [whatsapp('Nandan', 'hi'), const Say('Tap send.')]);
+      expect(opened.single.path, '/919000000015');
+      final names = findPerson('Nandan', [saved![1], saved!.last], recent: [saved!.last]);
+      expect((names as Close).person.name, 'Nandan Sai');
+    });
+
+    test('a recent name wins however the heard one is spelled', () {
+      final old = contact('Nandhan Kumar', '1234567890'), met = contact('Nandan Sai', '1234567891');
+      expect((findPerson('Nandhan', [old, met], recent: [met]) as Close).person, met);
+      expect((findPerson('Nandhan', [old, met]) as Close).person, old);
+    });
+  });
+
   group('numbers:', () {
     test('one number saved with and without +91 is one number, in one contact or two', () async {
       saved = [contact('Nandan Sai', '+91 98765 43210', '098765 43210'), contact('Nandan Sai', '9876543210'), contact('Nandan', '+919876543210')];
@@ -275,7 +607,7 @@ void main() {
       await turn('yes', [whatsapp('Nandan', 'hi', true), const Say('The one ending 3210 or 6789?')]);
       expect(told()['choose'], ['Nandan Sai (mobile ending 3210)', 'Nandan Sai (mobile ending 6789)']);
       expect(opened, isEmpty);
-      await turn('the second one', [whatsapp('Nandan Sai (mobile ending 6789)', 'hi'), const Say('Tap send.')]);
+      await turn('the second one', [whatsapp('Nandan Sai'), const Say('Tap send.')]);
       expect(opened.single.path, '/919123456789');
       expect(opened.single.queryParameters['text'], 'hi');
     });

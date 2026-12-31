@@ -95,6 +95,7 @@ class KarenNotificationListener : NotificationListenerService() {
                 val store = MessageStore.get(this)
                 val capture = filter.capture(notification, store.chosen(), store.userNames())
                 capture.chatSeen?.let { store.recordChatSeen(it, app, sbn.postTime) }
+                capture.personSeen?.let { store.recordPersonSeen(it, sbn.postTime) }
                 if (capture.kept.isNotEmpty()) {
                     if (reply != null) ReplyActions.hold(sbn.key, reply) // only for Chosen chats
                     store.add(capture.kept)

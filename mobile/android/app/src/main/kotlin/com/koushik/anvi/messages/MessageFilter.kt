@@ -25,6 +25,8 @@ data class PostedNotification(
     val userNames: List<String> = emptyList(),
     /** Identifies the notification's reply action while the notification exists. */
     val replyKey: String? = null,
+    /** The app said which chat this is; without that, a title may be anything, like the app's own name. */
+    val isConversation: Boolean = true,
 )
 
 /** A message Karen keeps, in the shape of the `karen/messages` channel (minus the store's id). */
@@ -42,8 +44,11 @@ data class KeptMessage(
     val replyKey: String?,
 )
 
-/** What one notification gave: the messages to keep, and the chat's name to remember (names only). */
-data class Capture(val kept: List<KeptMessage>, val chatSeen: String?)
+/**
+ * What one notification gave: the messages to keep, and the chat's name to remember (names only). [personSeen] is the
+ * person it is a chat with, never a group: for finding whom the user means by a name.
+ */
+data class Capture(val kept: List<KeptMessage>, val chatSeen: String?, val personSeen: String? = null)
 
 /**
  * Decides which messages from a posted notification Karen may keep: only from Chosen chats (or chosen
@@ -82,7 +87,13 @@ class MessageFilter(private val clock: () -> Long) {
                 )
             }
         }
-        return Capture(kept.values.toList(), chat)
+        return Capture(kept.values.toList(), chat, if (isEmail) null else personIn(notification, chat))
+    }
+
+    /** With one person the messages carry the chat's own name, which may be followed by "(2 messages)". */
+    private fun personIn(notification: PostedNotification, chat: String): String? {
+        if (notification.isGroup || !notification.isConversation) return null
+        return notification.messages.lastOrNull { !it.sender.isNullOrBlank() }?.sender?.trim()?.takeIf { chat.startsWith(it) }
     }
 
     /** Whether a chat (or, with [isEmail], an email sender) is covered by the chosen list. */

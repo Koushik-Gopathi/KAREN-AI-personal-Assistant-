@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'chats.dart';
 import 'diag.dart';
+import 'people.dart';
 import 'planner.dart';
 import 'safe_file.dart';
 import 'triage.dart';
@@ -56,6 +57,7 @@ class Store {
   final memories = <Map<String, dynamic>>[]; // {fact, added}
   ChatStore chats = ChatStore();
   List<Object?> _oldHistory = []; // from before Chats, only while it couldn't be moved into them
+  final contacted = <RecentPerson>[]; // whom Karen called or messaged for the user, the latest last
   final protocols = <String, Map<String, dynamic>>{}; // key -> {name, steps, saved, runs}
   Planner planner = Planner(); // Offers and Deadlines (specs 1 and 2)
   TriageState triage = TriageState(); // the last message checked and today's spend (specs 3 and 4)
@@ -95,6 +97,7 @@ class Store {
       return Map<String, dynamic>.from(m);
     }, () => bad++));
     unfinished = data['unfinished'] is String ? data['unfinished'] : null;
+    contacted.addAll(readEach(data['contacted'], RecentPerson.fromJson, () => bad++));
     if (data['history'] is List) _oldHistory = data['history'];
     section('protocols').forEach((key, p) {
       if (p is Map && p['name'] is String && p['steps'] is List) {
@@ -182,6 +185,7 @@ class Store {
       'memories': memories,
       if (unfinished != null) 'unfinished': unfinished,
       if (_oldHistory.isNotEmpty) 'history': _oldHistory,
+      if (contacted.isNotEmpty) 'contacted': contacted,
       'protocols': protocols,
       'planner': planner.toJson(),
       'triage': triage.toJson(),
@@ -192,6 +196,16 @@ class Store {
     if (clean.length < 2 || clean.length > 20) return 'wake word must be 2-20 letters';
     wakeWord = clean[0].toUpperCase() + clean.substring(1);
     return null;
+  }
+
+  // --- people ----------------------------------------------------------------------
+  /// Karen opened a call or a message for the user to [person], so they are among the first she thinks of next time.
+  void hasContacted(RecentPerson person) {
+    contacted
+      ..removeWhere((p) => p.number == person.number)
+      ..add(person);
+    if (contacted.length > 50) contacted.removeAt(0);
+    save();
   }
 
   // --- memory ----------------------------------------------------------------------
