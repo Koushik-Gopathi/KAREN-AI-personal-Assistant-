@@ -101,10 +101,13 @@ if wanted killed; then
   for _ in $(seq 60); do state | grep -q '"unfinished"' && break; sleep 0.5; done
   check "she noted what she was working on ($(($(date +%s) - left)) s after leaving; the emulator can be far slower than a phone)" 'state | grep -q "\"unfinished\""'
   a shell am force-stop $APP; : > "$LOG"
-  a shell am start -W -n $APP/.MainActivity >/dev/null; wait_for "I was stopped" 180; sleep 12; sed 's/^/    /' "$LOG"
+  a shell am start -W -n $APP/.MainActivity >/dev/null; wait_for "I was stopped" 180
+  for _ in $(seq 120); do state | grep -q '"unfinished"' || break; sleep 1; done; sed 's/^/    /' "$LOG"
   check "opened again, she says what was stopped" 'said "voice: I was stopped before I finished"'
-  a shell am force-stop $APP; : > "$LOG"; a shell am start -W -n $APP/.MainActivity >/dev/null; sleep 20
-  check "and only once" '! said "I was stopped"'
+  check "and forgets it once she has said it" 'state | grep -q "\"settings\"" && ! state | grep -q "\"unfinished\""'
+  a shell am force-stop $APP; : > "$LOG"; a shell am start -W -n $APP/.MainActivity >/dev/null
+  for _ in $(seq 180); do recording && break; sleep 1; done # she listens after the moment to say it, however slow she starts
+  check "and only once: opened once more, she just listens" 'recording && ! said "I was stopped"'
 fi
 if wanted icon; then
   echo "== with her icon on"
