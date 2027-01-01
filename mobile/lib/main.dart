@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,7 +15,6 @@ import 'planner_tools.dart';
 import 'screens.dart';
 import 'store.dart';
 import 'triage_brain.dart';
-import 'vision.dart';
 
 const bg = Color(0xFF080B14);
 const cyan = Color(0xFF5FE3FF);
@@ -278,62 +276,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   // --- things shared to Karen from other apps --------------------------------------
   static const _share = MethodChannel('karen/share');
-  static const _documents = {'.pdf', '.docx', '.pptx', '.doc', '.ppt'};
 
   Future<void> _onShared(Map<String, dynamic> shared) async {
     await StayOn.hold('share'); // a photo or document takes a while to read, before the question about it starts
     try {
-      await _askAboutShared(shared);
+      await anvi.askAboutShared(shared);
     } finally {
       await StayOn.release('share');
     }
-  }
-
-  Future<void> _askAboutShared(Map<String, dynamic> shared) async {
-    final text = '${shared['text'] ?? ''}'.trim();
-    final files = (shared['files'] as List? ?? []).map((f) => Map<String, dynamic>.from(f as Map)).toList();
-    final parts = <String>[];
-    if (text.isNotEmpty) {
-      parts.add('I shared this with you:\n"""\n${text.length > 8000 ? text.substring(0, 8000) : text}\n"""');
-    }
-    for (final f in files) {
-      final name = '${f['name']}';
-      final lower = name.toLowerCase();
-      final ext = lower.contains('.') ? lower.substring(lower.lastIndexOf('.')) : '';
-      String? body;
-      if ('${f['mime']}'.startsWith('image/')) {
-        setState(() => anvi.detail = 'looking at the photo');
-        final r = await PhoneVision.ask(
-            widget.cfg, anvi.client, await File('${f['path']}').readAsBytes(), 'Describe this image and read out any text in it.');
-        parts.add(r['error'] != null
-            ? 'I shared the photo "$name", but it could not be read: ${r['error']}'
-            : 'I shared the photo "$name". What it shows: ${r['answer']}');
-        continue;
-      }
-      if (ext == '.txt' || ext == '.md' || ext == '.csv' || '${f['mime']}'.startsWith('text/')) {
-        try {
-          body = await File('${f['path']}').readAsString();
-        } catch (_) {}
-      } else if (_documents.contains(ext)) {
-        setState(() => anvi.detail = 'reading $name');
-        final r = await anvi.tools.pc.extract('${f['path']}', name);
-        if (r['error'] != null) {
-          parts.add('I shared the document "$name", but it could not be read: ${r['error']}');
-          continue;
-        }
-        body = '${r['text']}';
-      }
-      if (body == null) {
-        parts.add('I shared a file "$name" (${f['mime'] ?? 'unknown type'}); you can\'t open this kind of file.');
-      } else {
-        final clipped = body.length > 12000 ? '${body.substring(0, 12000)}\n[...cut...]' : body;
-        parts.add('I shared the file "$name". Its text:\n"""\n$clipped\n"""');
-      }
-    }
-    if (parts.isEmpty || !mounted) return;
-    parts.add('Summarise it briefly (for a document: the main points; for a photo: what it shows and any important '
-        'text), then ask what I want to do with it.');
-    await anvi.ask(parts.join('\n\n'));
   }
 
   bool _micAllowed = false;

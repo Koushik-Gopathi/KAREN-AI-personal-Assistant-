@@ -258,5 +258,14 @@ void main() {
       expect(karen.reply.length, lessThan(220));
       expect(karen.reply, contains('notes.txt'));
     });
+
+    test('of a shared photo, only its name is said', () async {
+      slow = Completer<void>();
+      unawaited(karen.ask('I shared the photo "tree.jpg". What it shows:\n"""\nA tree.\n"""', shared: true));
+      await pumpEventQueue();
+      await karen.pause();
+      expect(store.unfinished, 'I shared the photo "tree.jpg"');
+      slow!.complete();
+    });
   });
 }

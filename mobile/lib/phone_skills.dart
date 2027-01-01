@@ -12,8 +12,10 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:torch_light/torch_light.dart';
 
 import 'background.dart';
+import 'diag.dart';
 import 'messages.dart' show messageWords;
 import 'people.dart';
+import 'plain_error.dart';
 import 'planner.dart';
 import 'planner_tools.dart';
 import 'store.dart';
@@ -298,7 +300,8 @@ class PhoneSkills {
       on ? await TorchLight.enableTorch() : await TorchLight.disableTorch();
       return {'flashlight': on ? 'on' : 'off'};
     } catch (e) {
-      return {'error': "couldn't switch the flashlight: $e"};
+      Diag.error('flashlight: ${errorDetail(e)}');
+      return {'error': "couldn't switch the flashlight; another app may be using the camera"};
     }
   }
 

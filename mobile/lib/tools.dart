@@ -12,16 +12,19 @@ import 'chat_tools.dart';
 import 'city.dart';
 import 'config.dart';
 import 'diag.dart';
+import 'memories.dart';
 import 'message_guard.dart';
 import 'message_tools.dart';
 import 'messages.dart' show messageWords;
 import 'people.dart';
 import 'phone_assistant.dart';
 import 'phone_skills.dart';
+import 'plain_error.dart';
 import 'planner_tools.dart';
 import 'screen_tools.dart';
 import 'store.dart';
 import 'vision.dart';
+import 'voice.dart' show AnviError;
 
 const _browserUa =
     'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36';
@@ -90,12 +93,12 @@ final phoneTools = [
         'forget': {'type': 'boolean', 'description': 'true to forget it, or when it is someone else now'},
       },
       ['called']),
-  _tool('set_alarm', 'Set an alarm on the phone.', {
+  _tool('set_alarm', 'Set an alarm on the phone, at a time the user gave; without one, ask.', {
     'hour': {'type': 'integer', 'description': '0-23'},
     'minute': {'type': 'integer', 'description': '0-59'},
     'label': _str('alarm label'),
   }, ['hour', 'minute']),
-  _tool('set_timer', 'Start a countdown timer on the phone.',
+  _tool('set_timer', 'Start a countdown timer on the phone, for as long as the user said; else ask.',
       {'seconds': {'type': 'integer', 'description': 'length in seconds'}, 'label': _str('timer label')}, ['seconds']),
   _tool('navigate_to', 'Open Google Maps directions to a place.', {'place': _str('destination')}, ['place']),
   _tool(
@@ -132,6 +135,7 @@ String toolStatus(String name, Map args) => name == ChatTools.name ? ChatTools.s
       whoIsTool => args['forget'] == true ? 'forgetting who that is' : 'checking who that is',
       'set_alarm' => 'setting alarm',
       'set_timer' => 'starting timer',
+      OldMemories.tool => 'looking through what I remember',
       'navigate_to' => 'opening maps',
       'look_with_camera' => args['source'] == 'gallery' ? 'opening your gallery' : 'opening the camera',
       'run_command' => 'running a command on your PC',
@@ -199,11 +203,16 @@ class Tools {
 
   /// [saying] is what Karen has said so far in this turn.
   Future<Map<String, dynamic>> run(String name, Map<String, dynamic> args, String userText, int turn,
-      String lastReply, {String saying = '', bool private = false}) async {
+      String lastReply, {String saying = ''}) async {
     args.removeWhere((_, v) => v == null || v == '');
     String arg(String k) => '${args[k] ?? ''}';
     bool flag(String k) => args[k] == true || arg(k) == 'true';
     int number(String k) => (args[k] is num) ? (args[k] as num).round() : int.tryParse(arg(k)) ?? 0;
+    // null when the Brain left it out or it is no whole number: never 0
+    int? whole(String k) => switch (args[k]) {
+          final num n => n == n.roundToDouble() ? n.toInt() : null,
+          final other => int.tryParse('$other'.trim()),
+        };
     try {
       switch (name) {
         case 'web_search':
@@ -268,13 +277,27 @@ class Tools {
         case whoIsTool:
           return await _whoIs(arg('called'), arg('person'), flag('forget'), turn, userText, lastReply);
         case 'set_alarm':
-          return await PhoneActions.alarm(number('hour'), number('minute'), arg('label'));
+          final hour = whole('hour'), minute = args.containsKey('minute') ? whole('minute') : 0;
+          if (hour == null || minute == null || hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
+              ClockWords.madeUp(userText, _justSaid(lastReply)) ||
+              (hour == 0 && minute == 0 && !ClockWords.mayMeanMidnight('${_guard.allSaid(turn, userText)}\n$lastReply'))) {
+            return {'ask_user': 'Nothing was set: the time is missing or not clear. Ask the user what time the alarm should ring, and stop there.'};
+          }
+          return await PhoneActions.alarm(hour, minute, arg('label'));
         case 'set_timer':
-          return await PhoneActions.timer(number('seconds'), arg('label'));
+          final seconds = whole('seconds');
+          if (seconds == null || seconds <= 0 || ClockWords.madeUp(userText, _justSaid(lastReply))) {
+            return {'ask_user': 'Nothing was set: the length is missing or not clear. Ask the user how long the timer should run, and stop there.'};
+          }
+          if (seconds > 86400) return {'error': 'nothing was set: a timer runs for 24 hours at most; offer an alarm or a reminder'};
+          return await PhoneActions.timer(seconds, arg('label'));
+        case OldMemories.tool:
+          final found = Store.instance.oldMemories(arg('about'));
+          return found.isEmpty ? {'note': 'nothing older is remembered about that'} : {'remembered': found};
         case 'navigate_to':
           return await PhoneActions.navigate(arg('place'));
         case 'look_with_camera':
-          return await PhoneVision.look(cfg, client, arg('question'), arg('source'), private: private);
+          return await PhoneVision.look(cfg, client, arg('question'), arg('source'));
         default:
           if (name == ChatTools.name) return await ChatTools.run(args);
           if (name == BrainTools.name) return await BrainTools.run(args, cfg, userText);
@@ -298,7 +321,15 @@ class Tools {
           return await pc.call(name, args, userText, turn, lastReply);
       }
     } catch (e) {
-      return {'error': '$e'};
+      Diag.error('$name: ${errorDetail(e)}');
+      return {
+        'error': switch (e) {
+          AnviError() => e.message,
+          TimeoutException() || http.ClientException() || IOException() =>
+            "couldn't reach the internet; tell the user to check the connection and try again",
+          _ => "that didn't work on this phone; try another way, or tell the user it didn't work",
+        }
+      };
     }
   }
 
@@ -524,7 +555,7 @@ class Tools {
     for (var i = 0; i < 6; i++) {
       final sw = Stopwatch()..start();
       final r = await client.get(Uri.parse('$base/__down?bytes=0'), headers: headers).timeout(const Duration(seconds: 8));
-      if (r.statusCode != 200) return {'error': 'speed test server refused (${r.statusCode})'};
+      if (r.statusCode != 200) return _noSpeedTest(r.statusCode);
       if (i > 0) pings.add(sw.elapsedMicroseconds / 1000);
     }
     pings.sort();
@@ -535,7 +566,7 @@ class Tools {
     while (down.elapsedMilliseconds < 8000) {
       final req = http.Request('GET', Uri.parse('$base/__down?bytes=25000000'))..headers.addAll(headers);
       final res = await client.send(req).timeout(const Duration(seconds: 15));
-      if (res.statusCode != 200) return {'error': 'download test failed (${res.statusCode})'};
+      if (res.statusCode != 200) return _noSpeedTest(res.statusCode);
       await for (final chunk in res.stream) {
         received += chunk.length;
         if (down.elapsedMilliseconds > 8000) break;
@@ -558,6 +589,17 @@ class Tools {
       'ping_ms': pings[pings.length ~/ 2].round(),
       'measured_from': 'this phone',
     };
+  }
+
+  /// Karen's last reply and what the user had said before it: a time may be in there.
+  static String _justSaid(String lastReply) {
+    final turns = Store.instance.chats.open.turns;
+    return '$lastReply\n${turns.length < 2 ? '' : turns[turns.length - 2].you}';
+  }
+
+  static Map<String, dynamic> _noSpeedTest(int status) {
+    Diag.error('speed test: answered $status');
+    return {'error': "the speed test service isn't working right now; the user can try again in a few minutes"};
   }
 
   // --- web search -----------------------------------------------------------
@@ -963,6 +1005,32 @@ class PcBridge {
   }
 }
 
+/// What the user's words say about a time, so that an alarm is never set for one the Brain made up.
+abstract final class ClockWords {
+  static final _alarm = RegExp(r'^(?:alarms?|timers?|countdown|అలారం?|అలారమ్|టైమర్|अलार्म|टाइमर|टायमर)$');
+  static const _noTime = {
+    'set', 'start', 'put', 'create', 'make', 'add', 'give', 'keep', 'a', 'an', 'the', 'new', 'please', 'karen', 'hey', 'ok',
+    'okay', 'can', 'could', 'will', 'you', 'i', 'want', 'need', 'to', 'me', 'my', 'for', 'on', 'phone', 'now', 'yes',
+    'pettu', 'pettava', 'petti', 'cheyyi', 'chey', 'oka', 'naku', 'laga', 'lagao', 'lagana', 'do', 'karo', 'ek', 'mera', 'mere', 'liye',
+    'పెట్టు', 'పెట్టవా', 'పెట్టండి', 'సెట్', 'చెయ్', 'చేయి', 'చెయ్యి', 'ఒక', 'నాకు', 'కరెన్', 'కేరెన్',
+    'लगा', 'लगाओ', 'लगाना', 'दो', 'सेट', 'करो', 'कर', 'एक', 'मेरा', 'मेरे', 'लिए', 'करेन', 'केरन', //
+  };
+
+  /// The user only said "set an alarm", and there was no time [before] it either: whatever the Brain fills in is a guess.
+  static bool madeUp(String said, String before) {
+    final words = RegExp(r'[\p{L}\p{M}\p{N}]+', unicode: true).allMatches(said.toLowerCase()).map((m) => m.group(0)!).toList();
+    return words.any(_alarm.hasMatch) &&
+        words.every((w) => _alarm.hasMatch(w) || _noTime.contains(w)) &&
+        !RegExp(r'\p{N}', unicode: true).hasMatch(before);
+  }
+
+  /// [said] has a number or a word for midnight in it.
+  static bool mayMeanMidnight(String said) => RegExp(
+          r'\p{N}|mid ?night|twelve|zero|ardha ?ratri|pannendu|aadhi raat|adhi raat|bara+h|అర్[ధథ]\s?రాత్రి|పన్నెండు|आधी रात|बारह|अर्धरात्रि',
+          unicode: true, caseSensitive: false)
+      .hasMatch(said);
+}
+
 // ---------------------------------------------------------------------------
 // Phone actions: dialer, SMS, WhatsApp, alarms, timers, maps, links
 // ---------------------------------------------------------------------------
@@ -1006,7 +1074,6 @@ class PhoneActions {
   }
 
   static Future<Map<String, dynamic>> alarm(int hour, int minute, String label) async {
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return {'error': 'invalid time'};
     await AndroidIntent(action: 'android.intent.action.SET_ALARM', arguments: {
       'android.intent.extra.alarm.HOUR': hour,
       'android.intent.extra.alarm.MINUTES': minute,
@@ -1017,7 +1084,6 @@ class PhoneActions {
   }
 
   static Future<Map<String, dynamic>> timer(int seconds, String label) async {
-    if (seconds <= 0) return {'error': 'invalid length'};
     await AndroidIntent(action: 'android.intent.action.SET_TIMER', arguments: {
       'android.intent.extra.alarm.LENGTH': seconds,
       if (label.isNotEmpty) 'android.intent.extra.alarm.MESSAGE': label,
