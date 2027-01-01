@@ -52,6 +52,10 @@ const typical = <String, List<String>>{
     "what's Ravi's number", 'do I have a contact called Suresh', 'find the plumbers phone number', //
     'రవి నంబర్ ఏంటి', 'रवि का नंबर क्या है', 'Ravi number enti', 'Ravi ka number kya hai',
   ],
+  'who_is': [
+    'Amma is Lakshmi', 'Nandan is someone else now', 'forget who Nandan is', 'by Amma I mean Lakshmi', 'when I say Amma call Lakshmi', //
+    'అమ్మ అంటే లక్ష్మి', 'నందన్ ఇప్పుడు వేరే వాడు', 'अम्मा मतलब लक्ष्मी', 'नंदन अब कोई और है', 'amma ante Lakshmi', 'amma matlab Lakshmi',
+  ],
   'read_notifications': [
     'read my notifications', 'any new messages', 'did Arjun text me', 'what did mom say on whatsapp', 'anything unread', //
     'read out my notification', 'check my mail', 'నా నోటిఫికేషన్లు చదువు', 'కొత్త మెసేజ్‌లు ఏమైనా వచ్చాయా', 'मेरे नोटिफिकेशन पढ़ो',
@@ -177,6 +181,10 @@ const typical = <String, List<String>>{
   'get_weather': [
     'how is the weather', 'will it rain today', 'do I need an umbrella', 'whether in Hyderabad', 'is it hot outside', //
     'ఈరోజు వాతావరణం ఎలా ఉంది', 'వర్షం పడుతుందా', 'आज मौसम कैसा है', 'बारिश होगी क्या', 'vatavaranam ela undi', 'aaj mausam kaisa hai',
+  ],
+  'set_city': [
+    "I'm in Hyderabad", 'no, I live in Vizag', 'i am now in Chennai', 'my city is Vellore', 'we moved to Pune, I stay in Pune now', //
+    'నేను హైదరాబాద్‌లో ఉన్నాను', 'मैं दिल्ली में हूँ', 'nenu Hyderabad lo unnanu', 'main Delhi mein hoon', 'main Pune me rehta hu',
   ],
   'daily_briefing': [
     'good morning', 'brief me', "what's my day like", 'గుడ్ మార్నింగ్', 'नमस्ते, मेरा दिन कैसा है', 'aaj mera din kaisa hai',

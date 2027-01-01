@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:path_provider/path_provider.dart';
 
 import 'chats.dart';
+import 'city.dart';
 import 'diag.dart';
 import 'people.dart';
 import 'planner.dart';
@@ -58,7 +59,9 @@ class Store {
   ChatStore chats = ChatStore();
   List<Object?> _oldHistory = []; // from before Chats, only while it couldn't be moved into them
   final contacted = <RecentPerson>[]; // whom Karen called or messaged for the user, the latest last
+  final knownPeople = <KnownPerson>[]; // whom the user means by a name: "Amma" is Lakshmi Devi
   final protocols = <String, Map<String, dynamic>>{}; // key -> {name, steps, saved, runs}
+  City? city; // where the user is; null until they said it or it was guessed
   Planner planner = Planner(); // Offers and Deadlines (specs 1 and 2)
   TriageState triage = TriageState(); // the last message checked and today's spend (specs 3 and 4)
 
@@ -97,7 +100,13 @@ class Store {
       return Map<String, dynamic>.from(m);
     }, () => bad++));
     unfinished = data['unfinished'] is String ? data['unfinished'] : null;
+    try {
+      if (data['city'] != null) city = City.fromJson(data['city'] as Map);
+    } catch (_) {
+      bad++;
+    }
     contacted.addAll(readEach(data['contacted'], RecentPerson.fromJson, () => bad++));
+    knownPeople.addAll(readEach(data['known_people'], KnownPerson.fromJson, () => bad++));
     if (data['history'] is List) _oldHistory = data['history'];
     section('protocols').forEach((key, p) {
       if (p is Map && p['name'] is String && p['steps'] is List) {
@@ -186,6 +195,8 @@ class Store {
       if (unfinished != null) 'unfinished': unfinished,
       if (_oldHistory.isNotEmpty) 'history': _oldHistory,
       if (contacted.isNotEmpty) 'contacted': contacted,
+      if (knownPeople.isNotEmpty) 'known_people': knownPeople,
+      'city': ?city?.toJson(),
       'protocols': protocols,
       'planner': planner.toJson(),
       'triage': triage.toJson(),
@@ -208,6 +219,24 @@ class Store {
     save();
   }
 
+  /// The user calls [person] this, from now on.
+  void knows(String called, SavedContact person) {
+    final known = KnownPerson(called, person);
+    knownPeople.removeWhere((k) => k.isFor(called));
+    if (!known.isPlain) knownPeople.add(known);
+    if (knownPeople.length > 200) knownPeople.removeAt(0);
+    save();
+  }
+
+  /// The user no longer calls that person this. Returns who it was, null when she didn't know.
+  String? forgetPerson(String called) {
+    final known = knownAs(called, knownPeople)?.person;
+    if (known == null) return null;
+    knownPeople.removeWhere((k) => identical(k, known) || (k.picked && k.name == known.name));
+    save();
+    return known.name;
+  }
+
   // --- memory ----------------------------------------------------------------------
   Map<String, dynamic> remember(String fact) {
     final f = fact.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -226,6 +255,11 @@ class Store {
         .where((m) => words.isNotEmpty && words.every('${m['fact']}'.toLowerCase().contains))
         .map((m) => '${m['fact']}')
         .toList();
+    // "who Nandan is", but not "Nandan likes tea"
+    bool isWho(KnownPerson k) =>
+        k.isFor(fact) || (saidWholeName(k.called, fact) && (RegExp(r'\bwho\b', caseSensitive: false).hasMatch(fact) || saidWholeName(k.name, fact)));
+    final person = removed.isEmpty ? knownPeople.where(isWho).lastOrNull : null;
+    if (person != null) return {'forgot': 'that ${person.called} is ${forgetPerson(person.called)}'};
     if (removed.isEmpty) return {'error': "nothing remembered matches '$fact'"};
     memories.removeWhere((m) => removed.contains('${m['fact']}'));
     save();

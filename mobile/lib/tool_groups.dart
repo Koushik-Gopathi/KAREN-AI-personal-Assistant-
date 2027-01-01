@@ -17,17 +17,20 @@ enum ToolGroup {
 
   people(
     'call, SMS, WhatsApp, contacts',
-    {'call_number', 'send_sms', 'whatsapp_message', 'find_contact'},
+    {'call_number', 'send_sms', 'whatsapp_message', 'find_contact', 'who_is'},
     latin: r"call(?:s|ed|ing)?|cal|cole|kall|(?:re)?dial\w*|phone|ring|(?:talk|speak) to|connect me|"
         r"on the line|can you reach|get hold of|(?<=^|karen )cold \w+(?=$)|share|mention|invite|numbers?|"
         r"contacts?|what'?s ?(?:app|up)\w*|what sapp?|whats ?ap+|w[ah]?ats? ?ap+|vat'?s ?app?|messages?|"
         r"massages?|msgs?|text(?:s|ed|ing)?|sms|dm|ping\w*|send\w*|sent|forward|drop|write to|"
         r"update (?!me\b)\w+|voice app|reply|replied|respond|answer (?:him|her|them)|tell(?! me\b| us\b)|told|"
         r"ask(?! me\b)|say|inform|convey|wish|let \w+(?: \w+)? know|chepp\w*|pamp\w*|pett\w*|bhej\w*|\w+ ko|"
+        r"(?:forget|who) (?:who )?\w+ is(?=\W*$)|(?:some(?:one|body)|another person) else|(?<=^)\w+ (?:ante|matlab|means) (?!en|em|ye|kya)\w+(?=\W*$)|"
         r"bol(?:o|na|do|dena)?|likh\w*|sandesh|jawab|adug\w*",
-    telugu: 'కాల్|ఫోన్|డయల్|మెసేజ|మేసేజ|వాట్స|వాట్ప|ఎస్ఎంఎస్|పంప|చెప్ప|నంబర|నెంబర|కాంటాక్ట|రిప్లై|అడుగు|జవాబ|మాట్లాడ',
+    telugu: 'కాల్|ఫోన్|డయల్|మెసేజ|మేసేజ|వాట్స|వాట్ప|ఎస్ఎంఎస్|పంప|చెప్ప|నంబర|నెంబర|కాంటాక్ట|రిప్లై|అడుగు|జవాబ|మాట్లాడ|'
+        r'^\S+ అంటే (?!ఏ|ఎ)\S+(?=\W*$)',
     hindi: 'कॉल|काल कर|फोन|डायल|मैसेज|मेसेज|व्हाट्स|वॉट्स|वाट्स|व्हाट्प|भेज|बता|बोल|कह|लिख|नंबर|नम्बर|कॉन्टैक्ट|कांटेक्ट|'
-        'संदेश|एसएमएस|जवाब|रिप्लाई|पूछ|बधाई|बात करा',
+        'संदेश|एसएमएस|जवाब|रिप्लाई|पूछ|बधाई|बात करा|'
+        r'^\S+ मतलब (?!क्या)\S+(?=\W*$)',
   ),
 
   notifications(
@@ -131,15 +134,18 @@ enum ToolGroup {
   ),
 
   news(
-    'news, weather, the daily briefing',
-    {'get_news', 'get_weather', 'daily_briefing'},
+    'news, weather, the daily briefing, the city the user is in',
+    {'get_news', 'get_weather', 'daily_briefing', 'set_city'},
     latin: r"news|headlines?|happening|going on|breaking|trending|cricket|sports|politics|wind\w*|pour\w*|"
         r"summary of|on for|cloud\w*|outside|jacket|temprature|breef\w*|today look|weather\w*|whether|rain\w*|"
         r"umbrella|temperature|forecast|climate|degrees?|sunny|hot|cold|storm\w*|cyclone|humid\w*|brief\w*|"
         r"good morning|my (?:day|morning)|morning|catch me up|v[a]+rth\w*|vaarta\w*|va+ta+varan\w*|varsh\w*|"
-        r"va+na|enda|chali|mausam|khabar\w*|samacha+r|ba+rish\w*|garmi|tha?nd\w*|din kaisa",
-    telugu: 'వార్త|న్యూస|వాతావరణ|వెదర|వర్ష|వాన|ఎండ|చలి|ఉష్ణోగ్రత|గొడుగు|బ్రీఫ|గుడ్ మార్నింగ|శుభోదయం|నా రోజు|ఈరోజు ఎలా',
-    hindi: 'खबर|समाचार|न्यूज|मौसम|वेदर|बारिश|तापमान|ठंड|गर्मी|धूप|छाता|ब्रीफ|गुड मॉर्निंग|सुप्रभात|मेरा दिन|दिन कैसा',
+        r"va+na|enda|chali|mausam|khabar\w*|samacha+r|ba+rish\w*|garmi|tha?nd\w*|din kaisa|"
+        r"(?:i'?m|i am|we'?re|we are) (?:\w+ )?in|i (?:\w+ )?(?:live|stay|moved|shifted)|(?:my|wrong|which|what) (?:city|town)|"
+        r"\w+ ?lo (?:unna|untun?na)\w*|\w+ (?:me|mein|main) (?:hu|hoo|hoon|hun|reh?ta|reh?ti|reh?te)\w*",
+    telugu: 'వార్త|న్యూస|వాతావరణ|వెదర|వర్ష|వాన|ఎండ|చలి|ఉష్ణోగ్రత|గొడుగు|బ్రీఫ|గుడ్ మార్నింగ|శుభోదయం|నా రోజు|ఈరోజు ఎలా|లో ?(?:ఉన్నా|ఉంటున్నా|ఉంటా)|'
+        'నా (?:ఊరు|సిటీ|నగరం)',
+    hindi: 'खबर|समाचार|न्यूज|मौसम|वेदर|बारिश|तापमान|ठंड|गर्मी|धूप|छाता|ब्रीफ|गुड मॉर्निंग|सुप्रभात|मेरा दिन|दिन कैसा|(?:में|मे) (?:हूं|हू|रहत)|मेरा शहर',
   ),
 
   photo(

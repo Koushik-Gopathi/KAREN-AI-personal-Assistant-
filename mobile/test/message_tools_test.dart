@@ -130,10 +130,13 @@ void main() {
       ..addReplyOffer(who: 'Arjun', message: 'Coming to the lab?', draft: 'Yes.', replyKey: 'k', postedAt: DateTime.now());
 
     Store.instance.contacted.add(RecentPerson('Arjun', DateTime.now(), number: '919000000001'));
+    Store.instance.knows('Amma', SavedContact('Lakshmi', const [SavedNumber('9000000002')]));
+    addTearDown(Store.instance.knownPeople.clear);
     await MessageTools.run('forget_messages', {'confirmed': true});
 
     expect(Store.instance.planner.offers, isEmpty);
     expect(Store.instance.contacted, isEmpty, reason: 'nor whom she wrote to for them');
+    expect(Store.instance.knownPeople, hasLength(1), reason: 'who Amma is comes from the user, not from a message');
   });
 
   test("the user tells Karen the names they go by, so Chosen groups' mentions of them are noticed", () async {
